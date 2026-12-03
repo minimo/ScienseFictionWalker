@@ -475,10 +475,17 @@ export class Engine {
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
       resolve(this.pos, ox, oz)
       const g = walkHeight(this.pos.x, this.pos.z)
+      const grounded = this.vy <= 0 && Math.abs(this.pos.y - g) < 0.02
       if (k.has('Space') && this.pos.y <= g + 0.02) this.vy = 4.2
-      this.vy -= 12 * dt
-      this.pos.y += this.vy * dt
-      if (this.pos.y < g + (this.vy <= 0 && this.vy > -2 ? 0.3 : 0)) { this.pos.y = this.pos.y < g ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.vy > -1.5 && this.vy <= 0 ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.pos.y; if (this.pos.y <= g + 0.02) this.vy = 0 }
+      if (grounded && this.vy <= 0) {
+        // 接地中は重力をかけず地面へ寄せるだけにする。毎フレーム沈めて戻すと視点が mm 単位で上下し、濡れた路面などがちらつく
+        this.vy = 0
+        this.pos.y = g + (this.pos.y - g) * Math.exp(-dt * 16)
+      } else {
+        this.vy -= 12 * dt
+        this.pos.y += this.vy * dt
+        if (this.pos.y < g + (this.vy <= 0 && this.vy > -2 ? 0.3 : 0)) { this.pos.y = this.pos.y < g ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.vy > -1.5 && this.vy <= 0 ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.pos.y; if (this.pos.y <= g + 0.02) this.vy = 0 }
+      }
       if (this.pos.y < g - 0.4) this.pos.y = g - 0.4
       this.stepAcc += speed * dt
       if (this.stepAcc > (run ? 2.1 : 1.25)) { this.stepAcc = 0; this.audio.step(g < 3.9 || g > 5) }

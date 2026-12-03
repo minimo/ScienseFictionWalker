@@ -41,6 +41,13 @@ export const VIEWS: View[] = [
   { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
 ]
 
+/** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
+const SanitizeShader = {
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: 'varying vec2 vUv; uniform sampler2D tDiffuse; void main(){ vec4 c=texture2D(tDiffuse,vUv); gl_FragColor=vec4(any(not(lessThan(abs(c.rgb),vec3(6e4))))?vec3(0.):c.rgb,1.); }',
+}
+
 const FinalShader = {
   uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uT: { value: 0 }, uAsp: { value: 1.7 }, uCine: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
@@ -174,6 +181,7 @@ export class Engine {
     const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })
     this.composer = new EffectComposer(this.r, rt)
     this.composer.addPass(new RenderPass(s, this.cam))
+    this.composer.addPass(new ShaderPass(SanitizeShader))
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 288), 0.26, 0.7, 1.0)
     this.composer.addPass(this.bloom)
     this.final = new ShaderPass(FinalShader)

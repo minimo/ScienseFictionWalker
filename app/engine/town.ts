@@ -54,7 +54,9 @@ export function townMaterial(pane = false) {
           float face=sx?(vNL.x>0.?1.:2.):(vNL.z>0.?3.:4.), H=max(.5,wdt.y-${B0});
           float px=max(fwidth(uv.x),fwidth(uv.y)), near=smoothstep(.07,.02,px), mid=smoothstep(.45,.12,px); // 1 画素の大きさ(m)
           bool hasShop=vS.z>.5; float g0=hasShop?${pane ? 'H' : 'min(3.7,H)'}:0.; float nf=${pane ? '1.' : 'floor((H-g0)/3.1+.35)'}; if(nf<.5){ if(hasShop) g0=H; else nf=1.; }
-          bool shop=uv.y<g0; float fh=shop?g0:(H-g0)/max(nf,1.), fy=shop?uv.y:uv.y-g0;
+          // 階高 fh が 0 になると室内の計算が 0 除算で NaN・無限大になり、光のにじみで画面中に広がって真っ暗になる。
+          // 壁全体が店（g0 = H）なら上端も店、店がない（g0 = 0）なら下端も店にしない。念のため fh に下限も付ける
+          bool shop=g0>0.&&(uv.y<g0||g0>=H); float fh=max(shop?g0:(H-g0)/max(nf,1.),.05), fy=shop?uv.y:uv.y-g0;
           // 柱間と窓
           float bay=st==0?3.1:st==1?2.8:st==2?3.4:st==3?3.5:3.9; vec4 r=st==0?vec4(.2,.8,.31,.80):st==1?vec4(.05,.95,.29,.82):st==2?vec4(.24,.76,.29,.79):st==3?vec4(.2,.8,.05,.78):vec4(.13,.87,.05,.72);
           float tile=(st==1||st==3)?1.:step(.86,h11(sd*53.));

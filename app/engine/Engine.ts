@@ -1,0 +1,493 @@
+import * as THREE from 'three'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { GlowField, PRESETS, U, makeNoiseTexture, makeSky, setPreset } from './atmosphere'
+import { Ambience } from './audio'
+import { makeCity, makeStreetProps } from './city'
+import { Life, Tram } from './life'
+import { FleetCollider, type Surface } from './ships/collide'
+import { Fleet } from './ships/fleet'
+import type { Ship } from './ships/kit'
+import { cullers } from './lod'
+import { PlanarReflection, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
+import { PIER, clamp, height, resolve, shore, walkHeight } from './world'
+
+export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean }
+// yaw: 0 で -Z（海）方向、正で左
+export const VIEWS: View[] = [
+  { name: '海岸高速', sub: 'C1 アンヴィル', x: 1476, z: -321, yaw: 0.14, pitch: 0.11, fov: 40, preset: 'blue' },
+  { name: '岬の丘', sub: 'LN-003 グランドアーク', x: -850, z: -40, yaw: 0.42, pitch: 0.02, fov: 40, preset: 'dusk' },
+  { name: '東の遊歩道', sub: 'T-03 モノリス', x: 1476, z: -356, yaw: -0.34, pitch: 0.22, fov: 50, preset: 'fog' },
+  { name: '連絡船桟橋', sub: 'LN-057 ハルシオン', x: 156, z: -60, yaw: 0, pitch: 0.28, fov: 66, preset: 'golden' },
+  { name: '砂浜', sub: 'M-7 メリディアン', x: -250, z: -22, yaw: 1, pitch: 0.12, fov: 42, preset: 'sunset' },
+  { name: '高架トラム', sub: '車窓から軌道塔を望む', x: 0, z: 0, yaw: 0, pitch: 0.02, fov: 56, preset: 'golden', tram: true },
+  { name: '市街地', sub: '湾岸中央区', x: 192, z: 190, yaw: 0.02, pitch: 0.1, fov: 60, preset: 'blue' },
+]
+
+const FinalShader = {
+  uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uT: { value: 0 }, uAsp: { value: 1.7 }, uCine: { value: 0 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: /* glsl */ `
+    varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uExp,uT,uAsp,uCine;
+    vec3 RRT(vec3 v){ vec3 a=v*(v+.0245786)-.000090537; vec3 b=v*(.983729*v+.4329510)+.238081; return a/b; }
+    vec3 aces(vec3 c){
+      const mat3 I=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777);
+      const mat3 O=mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602);
+      return clamp(O*RRT(I*c),0.,1.); }
+    float h(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+    void main(){
+      vec2 d=vUv-.5; float r2=dot(d*vec2(1.,1./uAsp*1.2),d*vec2(1.,1./uAsp*1.2));
+      vec2 ca=d*r2*.005;
+      vec3 c=vec3(texture2D(tDiffuse,vUv-ca).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+ca).b);
+      c*=uExp*(1.-r2*.75)*1.45;
+      c=aces(c);
+      float l=dot(c,vec3(.2126,.7152,.0722));
+      c=mix(c,c*vec3(.93,1.,1.08),(1.-smoothstep(0.,.45,l))*.7); // 影を青へ
+      c=mix(c,c*vec3(1.04,1.,.95),smoothstep(.45,1.,l)*.7);
+      c=mix(vec3(l),c,1.06);
+      c=c*.985+.008;
+      c=pow(c,vec3(1./2.2));
+      c+=(h(gl_FragCoord.xy+fract(uT)*917.)-.5)*.022;
+      float bar=uCine*(.5-.5*uAsp/2.39); if(abs(d.y)>.5-max(bar,0.)) c=vec3(0.);
+      gl_FragColor=vec4(c,1.);
+    }`,
+}
+
+const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0)
+const next = () => new Promise(r => setTimeout(r, 16))
+
+export class Engine {
+  r: THREE.WebGLRenderer
+  scene = new THREE.Scene()
+  cam = new THREE.PerspectiveCamera(55, 1, 0.12, 70000)
+  composer!: EffectComposer
+  bloom!: UnrealBloomPass
+  final!: ShaderPass
+  sun = new THREE.DirectionalLight(0xffffff, 1)
+  refl = new PlanarReflection()
+  fleet!: Fleet; life!: Life; tram!: Tram; water!: THREE.Mesh
+  audio = new Ambience()
+  pos = new THREE.Vector3()
+  flying = false
+  private grass!: THREE.Group
+  private reflYaw = 9; private reflPitch = 9
+  private takeoff = new THREE.Vector3()
+  collider = new FleetCollider()
+  /** 乗っている船（甲板を歩いているとき） */
+  ship: Ship | null = null
+  private takeoffShip: Ship | null = null
+  note = ''; private noteT = 0
+  yaw = 0; pitch = 0; inTram = false; local = new THREE.Vector3()
+  preset = 'golden'
+  private tYaw = 0; private tPitch = 0; private tFov = 55
+  private vel = new THREE.Vector3(); private vy = 0; private bob = 0; private stepAcc = 0
+  private keys = new Set<string>()
+  private pmrem!: THREE.PMREMGenerator
+  private envScene = new THREE.Scene()
+  private envRT?: THREE.WebGLRenderTarget
+  private raf = 0; private last = 0; private time = 0
+  private acc = 0; private frames = 0; private tick = 0
+  private pr = 1
+  private prMax = 1.5; private nextPr = 0; private slow = 0; private fast = 0
+  private off: (() => void)[] = []
+  fps = 0
+  cine = false
+  onState: (s: { flying: boolean; inTram: boolean; near: boolean; note: string; place: string; preset: string; fps: number }) => void = () => {}
+
+  constructor(private el: HTMLElement) {
+    this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
+    this.r.toneMapping = THREE.NoToneMapping
+    this.r.outputColorSpace = THREE.LinearSRGBColorSpace
+    U.uRevZ.value = this.r.capabilities.reversedDepthBuffer ? 1 : 0
+    this.r.shadowMap.enabled = true
+    this.r.shadowMap.type = THREE.PCFShadowMap
+    this.r.shadowMap.autoUpdate = false // 影は 2 フレームに 1 度、反射パスの先頭で更新する
+    el.appendChild(this.r.domElement)
+  }
+
+  async build(progress: (t: string, p: number) => void) {
+    const s = this.scene
+    progress('大気を生成中', 0.05); await next()
+    U.uNoise.value = makeNoiseTexture()
+    s.add(makeSky())
+    this.envScene.add(makeSky())
+    this.pmrem = new THREE.PMREMGenerator(this.r)
+    const glow = new GlowField()
+    progress('海岸線と岬を造成中', 0.12); await next()
+    const terrain = makeTerrain()
+    const v2 = VIEWS[1]!
+    const grass = (this.grass = makeGrass(v2.x, v2.z - 6))
+    this.water = makeWater()
+    s.add(terrain, grass, this.water)
+    progress('湾岸都市を建設中', 0.3); await next()
+    s.add(makeCity(glow), makeStreetProps(glow))
+    progress('星間連絡船を建造中', 0.45); await next()
+    this.fleet = new Fleet(glow)
+    s.add(this.fleet.group)
+    for (const ship of this.fleet.ships) { progress('船体の当たり判定を計算中', 0.7); await next(); this.collider.add(ship) }
+    progress('人と車を配置中', 0.8); await next()
+    this.life = new Life(v2)
+    this.tram = new Tram()
+    s.add(this.life.group, this.tram.group, glow.build())
+    this.refl.hidden.push(this.water, grass, ...this.fleet.small())
+
+    const sh = this.sun.shadow
+    this.sun.castShadow = true
+    sh.mapSize.set(2048, 2048)
+    sh.camera.left = sh.camera.bottom = -95
+    sh.camera.right = sh.camera.top = 95
+    sh.camera.near = 1; sh.camera.far = 900
+    sh.bias = -0.0006; sh.normalBias = 0.12; sh.radius = 2.5
+    s.add(this.sun, this.sun.target)
+
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })
+    this.composer = new EffectComposer(this.r, rt)
+    this.composer.addPass(new RenderPass(s, this.cam))
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 288), 0.26, 0.7, 1.0)
+    this.composer.addPass(this.bloom)
+    this.final = new ShaderPass(FinalShader)
+    this.composer.addPass(this.final)
+
+    this.pr = this.prMax = Math.min(devicePixelRatio, 1.5)
+    this.resize()
+    this.bind()
+    progress('シェーダーを編成中', 0.92); await next()
+    this.go(3)
+    this.frame(0.016)
+    progress('', 1)
+  }
+
+  setTime(k: string) {
+    const p = PRESETS[k]!
+    this.preset = k
+    setPreset(p)
+    this.sun.color.set(p.sunCol)
+    this.sun.intensity = p.sunI
+    this.final.uniforms.uExp!.value = p.exposure
+    this.envRT?.dispose()
+    this.envRT = this.pmrem.fromScene(this.envScene, 0.015, 0.1, 100)
+    this.scene.environment = this.envRT.texture
+    this.scene.environmentIntensity = p.env
+    this.fleet.bake(this.r, U.uSunDir.value)
+  }
+
+  go(i: number) {
+    const v = VIEWS[i]
+    if (!v) return
+    this.inTram = !!v.tram
+    this.flying = false
+    this.ship = null
+    this.tick = 0
+    this.tYaw = this.yaw = v.yaw; this.tPitch = this.pitch = v.pitch
+    this.tFov = this.cam.fov = v.fov
+    this.cam.updateProjectionMatrix()
+    this.vel.set(0, 0, 0)
+    if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.x = -40; this.tram.update(0) } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
+    this.setTime(v.preset)
+  }
+  shipList() { return this.fleet.catalog.map(c => ({ file: c.file, name: c.name })) }
+  async exportShip(i: number) {
+    const c = this.fleet.catalog[i]!
+    const { exportShip } = await import('./ships/export')
+    return { file: `${c.file}.glb`, data: await exportShip(c.ship, c.file) }
+  }
+  nearTram() { return !this.inTram && !this.flying && !this.ship && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60 }
+  toggleFly() {
+    if (!this.flying) {
+      if (this.inTram) this.toggleTram()
+      this.takeoff.copy(this.pos)
+      this.takeoffShip = this.ship
+      if (this.ship) {
+        // 飛行時の離隔（12m）を確保してから離れる。頭上に構造物があればその手前まで
+        const up = this.collider.probe(this.pos.clone().setY(this.pos.y + 1.7), UP, 30)
+        this.pos.y += up ? Math.max(1, Math.min(13, up.t / 2)) : 13
+      }
+      this.ship = null
+      this.flying = true
+      this.vel.set(0, 14, 0)
+      return
+    }
+    // 真下が船なら甲板へ。急斜面しかなければ降りずに飛び続ける
+    const deck = this.deckBelow()
+    if (deck === 'steep') { this.say('ここは傾きが急で降りられません'); return }
+    if (deck) {
+      this.flying = false
+      this.ship = deck.ship
+      this.pos.copy(deck.p)
+      this.vel.set(0, 0, 0)
+      this.vy = 0
+      return
+    }
+    // 着地: 歩ける場所の上空なら真下へ、海や船の上なら離陸地点へ戻る
+    this.flying = false
+    this.vel.set(0, 0, 0)
+    this.vy = 0
+    const p = { x: this.pos.x, z: this.pos.z }
+    resolve(p, p.x, p.z)
+    if (Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 40) this.pos.set(p.x, walkHeight(p.x, p.z), p.z)
+    else { this.pos.copy(this.takeoff); this.ship = this.takeoffShip }
+  }
+  private say(t: string) { this.note = t; this.noteT = 3; this.emit() }
+  /** 真下（急なら周囲 60m まで）で立てる甲板を探す */
+  private deckBelow() {
+    const p = new THREE.Vector3()
+    let steep = false
+    for (let i = 0; i < 25; i++) {
+      const r = i ? 12 * Math.ceil(i / 5) : 0, a = i * 2.4
+      p.set(this.pos.x + Math.cos(a) * r, this.pos.y + 1, this.pos.z + Math.sin(a) * r)
+      const h = this.collider.probe(p, DOWN, 9000)
+      if (!h || h.y < Math.max(2, height(p.x, p.z))) { if (!i) return null; continue }
+      if (h.n.y < 0.75) { steep = true; continue }
+      // 立つ空間があるか
+      const s = new THREE.Vector3(p.x, h.y, p.z)
+      if (this.collider.probe(s.clone().setY(h.y + 0.3), UP, 3, h.ship)) { steep = true; continue }
+      return { ship: h.ship, p: s }
+    }
+    return steep ? 'steep' as const : null
+  }
+  /** 甲板の上を歩く。外板の起伏に沿い、部品は壁、急斜面と縁からは落ちない */
+  private walkDeck(dt: number) {
+    const C = this.collider, sh = this.ship!, p = this.pos, v = new THREE.Vector3(this.vel.x * dt, 0, this.vel.z * dt)
+    const d = new THREE.Vector3(), o = new THREE.Vector3()
+    const wall = () => {
+      const len = v.length()
+      if (len < 1e-5) return null
+      d.copy(v).divideScalar(len)
+      for (const h of [0.45, 1.2, 1.75]) {
+        const w = C.probe(o.set(p.x, p.y + h, p.z), d, len + 0.45, sh)
+        if (w && w.n.y < 0.5) return w
+      }
+      return null
+    }
+    for (let i = 0; i < 2; i++) {
+      const w = wall()
+      if (!w) break
+      w.n.y = 0
+      if (i || w.n.lengthSq() < 1e-4) { v.set(0, 0, 0); break }
+      w.n.normalize()
+      v.addScaledVector(w.n, -v.dot(w.n))
+    }
+    const ground = (x: number, z: number) => {
+      const l = Math.hypot(x - p.x, z - p.z), top = p.y + 0.7 + l * 1.8
+      return C.probe(o.set(x, top, z), DOWN, 30 + top - p.y, sh)
+    }
+    const ok = (s: Surface | null) => s && s.n.y > 0.55
+    let g: Surface | null = null
+    for (const [x, z] of [[v.x, v.z], [v.x, 0], [0, v.z]] as const) {
+      const t = ground(p.x + x, p.z + z)
+      if (ok(t)) { p.x += x; p.z += z; g = t; break }
+    }
+    g ??= ground(p.x, p.z)
+    const y = g ? g.y : p.y
+    if (this.keys.has('Space') && p.y <= y + 0.05) this.vy = 4.2
+    this.vy -= 12 * dt
+    p.y += this.vy * dt
+    if (p.y <= y || (this.vy <= 0 && p.y - y < 0.5)) { p.y = y; this.vy = 0 }
+  }
+  private fly(dt: number, f: number, st: number, up: number, run: boolean, boost: boolean) {
+    const sp = run ? (boost ? 2000 : 400) : 80, cp = Math.cos(this.pitch), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
+    const want = new THREE.Vector3(-sy * cp * f + cy * st, Math.sin(this.pitch) * f + up, -cy * cp * f - sy * st)
+    if (want.lengthSq() > 1) want.normalize()
+    this.vel.lerp(want.multiplyScalar(sp), 1 - Math.exp(-dt * 3.5))
+    // 船体に当たったら止まる（斜めなら沿って滑る）。速度も実際の移動に合わせる
+    const to = this.pos.clone().addScaledVector(this.vel, dt), hit = this.collider.move(this.pos, to, 12)
+    if (hit.distanceToSquared(to) > 1e-4) this.vel.copy(hit).sub(this.pos).divideScalar(dt)
+    this.pos.copy(hit)
+    this.pos.x = clamp(this.pos.x, -22000, 12000)
+    this.pos.z = clamp(this.pos.z, -24000, 5000)
+    this.pos.y = clamp(this.pos.y, Math.max(0.5, walkHeight(this.pos.x, this.pos.z)), 7000)
+    this.cam.position.set(this.pos.x, this.pos.y + 1.68, this.pos.z)
+    this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+  }
+  toggleTram() {
+    if (this.inTram) {
+      this.inTram = false
+      const x = clamp(this.tram.x, -450, 540)
+      this.pos.set(x, 4, shore(x) + 46); this.yaw = this.tYaw += this.tram.train.rotation.y
+    } else { this.inTram = true; this.local.set(0, 0, 0.7); this.tYaw = this.yaw = 0 }
+  }
+
+  private bind() {
+    const on = (t: EventTarget, e: string, f: (ev: never) => void) => { t.addEventListener(e, f as EventListener); this.off.push(() => t.removeEventListener(e, f as EventListener)) }
+    const dom = this.r.domElement
+    on(window, 'resize', () => this.resize())
+    on(window, 'keydown', (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey) return
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
+      if (e.repeat) return
+      this.keys.add(e.code)
+      const n = /^Digit([1-7])$/.exec(e.code)
+      if (n) this.go(+n[1]! - 1)
+      if (e.code === 'KeyT') { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
+      if (e.code === 'KeyE' && (this.inTram || this.nearTram())) this.toggleTram()
+      if (e.code === 'KeyF') this.toggleFly()
+      if (e.code === 'KeyC') this.cine = !this.cine
+      if (e.code === 'KeyM') this.audio.toggle()
+    })
+    on(window, 'keyup', (e: KeyboardEvent) => this.keys.delete(e.code))
+    on(window, 'blur', () => this.keys.clear())
+    let drag = false
+    on(dom, 'pointerdown', () => { drag = true; this.audio.start(); try { (dom.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {}) } catch { /* ドラッグ操作で代替 */ } })
+    on(window, 'pointerup', () => { drag = false })
+    on(window, 'pointermove', (e: PointerEvent) => {
+      if (!drag && document.pointerLockElement !== dom) return
+      const k = 0.0021 * (this.cam.fov / 60)
+      this.tYaw -= clamp(e.movementX, -200, 200) * k
+      this.tPitch = clamp(this.tPitch - clamp(e.movementY, -200, 200) * k, -1.35, 1.45)
+    })
+    on(dom, 'wheel', (e: WheelEvent) => { this.tFov = clamp(this.tFov + e.deltaY * 0.03, 16, 75) })
+  }
+
+  resize() {
+    const w = this.el.clientWidth || innerWidth, h = this.el.clientHeight || innerHeight
+    this.r.setPixelRatio(this.pr)
+    this.r.setSize(w, h)
+    this.composer.setPixelRatio(this.pr)
+    this.composer.setSize(w, h)
+    this.cam.aspect = w / h
+    this.cam.updateProjectionMatrix()
+    U.uPxH.value = h * this.pr
+    this.final.uniforms.uAsp!.value = w / h
+    this.refl.resize(w * this.pr * 0.5, h * this.pr * 0.5)
+  }
+
+  private move(dt: number) {
+    const k = this.keys, has = (...a: string[]) => a.some(c => k.has(c))
+    const f = +has('KeyW', 'ArrowUp') - +has('KeyS', 'ArrowDown'), st = +has('KeyD', 'ArrowRight') - +has('KeyA', 'ArrowLeft')
+    const run = has('ShiftLeft', 'ShiftRight')
+    const len = Math.hypot(f, st) || 1
+    const sp = this.inTram ? 1.5 : run ? (has('AltLeft') ? 40 : 10) : 2.6
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
+    const a = 1 - Math.exp(-dt * 9)
+    if (!this.flying) this.vel.x += (((-sy * f + cy * st) / len) * sp - this.vel.x) * a
+    if (!this.flying) this.vel.z += (((-cy * f - sy * st) / len) * sp - this.vel.z) * a
+    const s = 1 - Math.exp(-dt * 26)
+    this.yaw += (this.tYaw - this.yaw) * s
+    this.pitch += (this.tPitch - this.pitch) * s
+    if (this.flying) this.fly(dt, f, st, +has('Space') - +has('KeyQ'), run, has('AltLeft', 'AltRight'))
+    const speed = this.flying ? 0 : Math.hypot(this.vel.x, this.vel.z)
+    this.bob += speed * dt * (run ? 1.5 : 2.4)
+    const by = Math.abs(Math.sin(this.bob)) * Math.min(1, speed / 2.6) * 0.035
+    if (this.inTram) {
+      this.local.x = clamp(this.local.x + this.vel.x * dt, -10.3, 10.3)
+      this.local.z = clamp(this.local.z + this.vel.z * dt, -0.75, 0.95)
+      const p = this.local.clone(); p.y = 1.5 + by + Math.sin(this.time * 9) * 0.003
+      this.cam.position.copy(p.applyMatrix4(this.tram.train.matrixWorld))
+      this.cam.rotation.set(this.pitch, this.yaw + this.tram.train.rotation.y, Math.sin(this.time * 1.3) * 0.002, 'YXZ')
+    } else if (this.ship) {
+      this.walkDeck(dt)
+      this.stepAcc += speed * dt
+      if (this.stepAcc > (run ? 2.1 : 1.25)) { this.stepAcc = 0; this.audio.step(false) }
+      this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z)
+      this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+    } else if (!this.flying) {
+      const ox = this.pos.x, oz = this.pos.z
+      this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
+      resolve(this.pos, ox, oz)
+      const g = walkHeight(this.pos.x, this.pos.z)
+      if (k.has('Space') && this.pos.y <= g + 0.02) this.vy = 4.2
+      this.vy -= 12 * dt
+      this.pos.y += this.vy * dt
+      if (this.pos.y < g + (this.vy <= 0 && this.vy > -2 ? 0.3 : 0)) { this.pos.y = this.pos.y < g ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.vy > -1.5 && this.vy <= 0 ? g + (this.pos.y - g) * Math.exp(-dt * 16) : this.pos.y; if (this.pos.y <= g + 0.02) this.vy = 0 }
+      if (this.pos.y < g - 0.4) this.pos.y = g - 0.4
+      this.stepAcc += speed * dt
+      if (this.stepAcc > (run ? 2.1 : 1.25)) { this.stepAcc = 0; this.audio.step(g < 3.9 || g > 5) }
+      this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z)
+      this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+    }
+    if (Math.abs(this.cam.fov - this.tFov) > 0.01) { this.cam.fov += (this.tFov - this.cam.fov) * (1 - Math.exp(-dt * 10)); this.cam.updateProjectionMatrix() }
+  }
+
+  frame(dt: number) {
+    this.time += dt
+    U.uTime.value = this.time
+    this.tram.update(dt)
+    this.life.update(this.time, dt)
+    this.fleet.update(this.time)
+    this.move(dt)
+    // 近景の影はカメラ周辺だけに落とす（テクセル単位でスナップ）
+    const c = this.cam.position, d = U.uSunDir.value
+    const fx = -Math.sin(this.yaw) * 55, fz = -Math.cos(this.yaw) * 55, q = 190 / 2048 * 8
+    this.sun.target.position.set(Math.round((c.x + fx) / q) * q, Math.round(c.y / 4) * 4, Math.round((c.z + fz) / q) * q)
+    this.sun.position.copy(this.sun.target.position).addScaledVector(d, 450)
+    this.cam.updateMatrixWorld()
+    cullers.update(this.cam, this.cam.rotation.y, this.pitch)
+    this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
+    updateGrass(this.grass, c, this.cam.fov)
+    // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
+    const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
+    this.r.shadowMap.needsUpdate = first || this.tick % 2 === 1
+    if (first || this.tick % 2 === 0 || turn > 0.035) {
+      this.refl.render(this.r, this.scene, this.cam, c.y > 5.2 ? 4.02 : 0)
+      this.reflYaw = this.yaw; this.reflPitch = this.pitch
+    }
+    this.tick++
+    this.final.uniforms.uT!.value = this.time
+    this.final.uniforms.uCine!.value = this.cine ? 1 : 0
+    this.composer.render(dt)
+  }
+
+  place() {
+    if (this.inTram) return '高架トラム 湾岸環状線'
+    const { x, z } = this.pos, d = z - shore(x)
+    if (this.ship) return `${this.ship.name} 船上　高度 ${Math.round(this.pos.y)} m`
+    if (this.flying) {
+      let best = '湾上空', m = 1
+      for (const s of this.fleet.ships) {
+        const k = this.pos.distanceTo(s.group.position) / (s.radius * s.scale)
+        if (k < m) { m = k; best = s.name }
+      }
+      return `${best}　高度 ${Math.round(this.pos.y)} m　${Math.round(this.vel.length())} m/s`
+    }
+    if ((z < -60 && Math.abs(x - 160) < 70) || (z < -3 && Math.abs(x - 160) < 7.5 && this.pos.y > 3.8)) return z < PIER.z1 + 30 ? '連絡船発着場' : '連絡船桟橋'
+    if (x < -520) return '岬の丘'
+    return d < -5 ? '砂浜' : d < 14 ? '遊歩道' : d < 43 ? '海岸高速' : '湾岸中央区'
+  }
+
+  private emit() {
+    this.onState({ note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
+  }
+  start() {
+    this.last = performance.now()
+    const loop = (t: number) => {
+      this.raf = requestAnimationFrame(loop)
+      const raw = (t - this.last) / 1000, dt = Math.min(0.05, Math.max(0.001, raw))
+      this.last = t
+      // サイズ変更はキャンバスを消去するため、必ず描画の直前に行う（直後だと黒い画面が 1 フレーム出る）
+      if (this.nextPr) { this.pr = this.nextPr; this.nextPr = 0; this.resize() }
+      this.frame(dt)
+      if (raw > 0.5 || raw < 0) return // タブ復帰などの長い停止や時刻の逆行は計測に含めない
+      this.acc += raw; this.frames++
+      if (this.acc > 1) {
+        this.fps = this.frames / this.acc
+        this.acc = this.frames = 0
+        // 描画負荷に応じて解像度を自動調整。一度重かった解像度には戻さず、上げ下げの往復を防ぐ
+        this.slow = this.fps < 38 ? this.slow + 1 : 0
+        this.fast = this.fps > 57 ? this.fast + 1 : 0
+        if (this.slow >= 2 && this.pr > 0.7) {
+          this.prMax = Math.max(0.7, this.pr - 0.1)
+          this.nextPr = Math.max(0.7, this.pr - 0.15)
+          this.slow = 0
+        } else if (this.fast >= 8 && this.pr < this.prMax - 0.01) {
+          this.nextPr = Math.min(this.prMax, this.pr + 0.1)
+          this.fast = 0
+        }
+        const x = this.pos.x, z = this.pos.z, hd = Math.hypot(x - PIER.x, z - PIER.padZ)
+        this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, z - shore(x)) / 90 - Math.max(0, this.pos.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
+        this.noteT = Math.max(0, this.noteT - 1)
+        if (!this.noteT) this.note = ''
+        this.emit()
+      }
+    }
+    this.raf = requestAnimationFrame(loop)
+  }
+  dispose() {
+    cancelAnimationFrame(this.raf)
+    this.off.forEach(f => f())
+    this.audio.dispose()
+    this.r.dispose()
+    this.r.domElement.remove()
+  }
+}

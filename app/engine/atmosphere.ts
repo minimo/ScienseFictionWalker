@@ -1,0 +1,314 @@
+import * as THREE from 'three'
+import { LAMP, PX, PZ, ROW0, SHORE_GLSL } from './world'
+
+// ---- 時間帯・天候プリセット ----
+export interface Preset {
+  name: string
+  sun: [number, number, number]
+  sunCol: number; sunI: number
+  zenith: number; mid: number; horizon: number; sunside: number
+  fog: number; mist: number
+  cloud: number; cloudLit: number; cloudDark: number
+  night: number; env: number; exposure: number
+  sea: number
+}
+export const PRESETS: Record<string, Preset> = {
+  blue: {
+    name: 'ブルーアワー', sun: [-0.86, 0.1, 0.5], sunCol: 0xffb48c, sunI: 0.75,
+    zenith: 0x364a70, mid: 0x62739a, horizon: 0x7f86a0, sunside: 0xc2948c,
+    fog: 0.00015, mist: 0.001, cloud: 0.25, cloudLit: 0xa08fa6, cloudDark: 0x4e5f88,
+    night: 1, env: 0.5, exposure: 0.82, sea: 0x0c1a2a,
+  },
+  dusk: {
+    name: '薄暮', sun: [-0.72, 0.17, 0.66], sunCol: 0xffab78, sunI: 2.9,
+    zenith: 0x6f7789, mid: 0x9d948f, horizon: 0x8087a0, sunside: 0xd9a685,
+    fog: 0.00019, mist: 0.0012, cloud: 0.28, cloudLit: 0xc7aa9c, cloudDark: 0x81808c,
+    night: 0.85, env: 0.85, exposure: 0.86, sea: 0x1a2a3c,
+  },
+  fog: {
+    name: '海霧', sun: [-0.55, 0.3, -0.75], sunCol: 0xe6efee, sunI: 0.8,
+    zenith: 0x58798f, mid: 0x7d9fb0, horizon: 0x7296a9, sunside: 0xc2d2d2,
+    fog: 0.00032, mist: 0.0018, cloud: 0.8, cloudLit: 0xc6d6d8, cloudDark: 0x56788d,
+    night: 0.8, env: 0.65, exposure: 0.9, sea: 0x2b4648,
+  },
+  golden: {
+    name: '黄金時', sun: [-0.68, 0.24, 0.68], sunCol: 0xffc48c, sunI: 4.2,
+    zenith: 0x7788a2, mid: 0xb3a598, horizon: 0xb49c8a, sunside: 0xf0bd8a,
+    fog: 0.00018, mist: 0.0009, cloud: 0.38, cloudLit: 0xf2cfae, cloudDark: 0x9a8f90,
+    night: 0.55, env: 0.75, exposure: 0.84, sea: 0x28363c,
+  },
+  sunset: {
+    name: '落日', sun: [-0.815, 0.085, -0.58], sunCol: 0xff9a58, sunI: 3.2,
+    zenith: 0x7fa0b4, mid: 0xb9c3bc, horizon: 0xd8ab84, sunside: 0xffb565,
+    fog: 0.00013, mist: 0.0005, cloud: 0.3, cloudLit: 0xffd9ae, cloudDark: 0x93a0a8,
+    night: 0.75, env: 0.6, exposure: 0.84, sea: 0x24404c,
+  },
+}
+
+// ---- 全マテリアル共通の uniform ----
+const c = () => new THREE.Color()
+export const U = {
+  uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: c() },
+  uZenith: { value: c() }, uMid: { value: c() }, uHorizon: { value: c() }, uSunside: { value: c() },
+  uFog: { value: 0 }, uMist: { value: 0 }, uNight: { value: 1 },
+  uCloud: { value: 0 }, uCloudLit: { value: c() }, uCloudDark: { value: c() }, uSea: { value: c() },
+  uNoise: { value: null as THREE.Texture | null },
+  uRefl: { value: null as THREE.Texture | null },
+  uReflMat: { value: new THREE.Matrix4() }, uReflY: { value: 4 },
+  uPxH: { value: 800 },
+  /** 逆転深度バッファ使用時 1 */
+  uRevZ: { value: 0 },
+}
+
+export const NOISE_GLSL = /* glsl */ `
+float h11(float p){ p=fract(p*.1031); p*=p+33.33; p*=p+p; return fract(p); }
+float h21(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+vec2 h22(vec2 p){ vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973)); q+=dot(q,q.yzx+33.33); return fract((q.xx+q.yz)*q.zy); }
+float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
+float fbm2(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*vn(p); p=mat2(1.6,1.2,-1.2,1.6)*p+7.1; a*=.5; } return s; }
+`
+
+export const ATMOS_GLSL = /* glsl */ `
+uniform float uTime,uFog,uMist,uNight; uniform vec3 uSunDir,uSunCol,uZenith,uMid,uHorizon,uSunside;
+vec3 skyBase(vec3 d){
+  float h=max(d.y,0.);
+  float az=dot(normalize(d.xz+1e-5),normalize(uSunDir.xz))*.5+.5;
+  float low=exp(-h*5.5);
+  vec3 col=mix(uMid,uZenith,1.-exp(-h*1.7));
+  col=mix(col,mix(uHorizon,uSunside,az*az*az),low);
+  float m=max(dot(d,uSunDir),0.);
+  col+=uSunCol*(pow(m,6.)*.07+pow(m,48.)*.16)*exp(-h*1.2);
+  return col;
+}
+// 両端の密度の差で積分する（exp(+大) を作らないので、高高度から見下ろしても発散しない）
+float fogOD(vec3 c,vec3 d,float L,float a,float b){
+  float k=b*d.y, e0=exp(-b*max(c.y,0.)), e1=exp(-b*max(c.y+d.y*L,0.));
+  return a*(abs(k*L)<1e-2 ? e0*L : max((e0-e1)/k,0.));
+}
+// 高度減衰フォグ + 海面の靄。遠景は空の色に溶ける
+vec3 fogExt(vec3 wp,out vec3 ins){
+  vec3 v=wp-cameraPosition; float L=length(v); vec3 d=v/max(L,1e-3);
+  float n=.45+1.1*vn(wp.xz*.0022+uTime*.006)*(.6+.8*vn(wp.xz*.009+wp.y*.01-uTime*.01));
+  // 数 km 先の巨船が消えないよう、距離に対する減衰は徐々に飽和させる
+  float od=fogOD(cameraPosition,d,L,uFog,1./900.)/(1.+L/8000.)+fogOD(cameraPosition,d,L,uMist,1./34.)*n*smoothstep(60.,900.,L)/(1.+L/2200.);
+  if(max(wp.y,cameraPosition.y)>620.&&L>300.){ // 低い雲の層。巨船の上部が霞む
+    float a=clamp(wp.y,620.,1500.)-clamp(cameraPosition.y,620.,1500.); // 層の中を通る長さ。真横の視線では層の内側にいる限り全長が雲の中
+    float s=abs(d.y)>.001 ? a/d.y : (cameraPosition.y>620.&&cameraPosition.y<1500. ? L : 0.); vec2 m=wp.xz-d.xz*s*.5;
+    float k=vn(m*.0005+uTime*.003)*.75+vn(m*.0017-uTime*.004)*.25;
+    od+=.0008*s/(1.+s/1600.)*smoothstep(.38,.8,k)*smoothstep(300.,1200.,L)
+      *(1.-smoothstep(1050.,1500.,min(wp.y,cameraPosition.y)))*smoothstep(620.,900.,max(wp.y,cameraPosition.y)); // 層の上下端をぼかす
+  }
+  ins=skyBase(normalize(vec3(d.x,max(d.y,0.)*.6+.015,d.z)));
+  return exp(-od*vec3(.86,1.,1.14));
+}
+`
+
+// 街灯は規則配置なので解析的に最寄りの灯りだけ評価する
+const LAMP_GLSL = /* glsl */ `
+${SHORE_GLSL}
+vec3 lampAt(vec3 p,vec3 n,vec3 l){ vec3 v=l-p; float d2=dot(v,v); v/=sqrt(d2);
+  return vec3(1.,.66,.36)*(max(dot(n,v),0.)*.8+.2)*smoothstep(-.1,.75,v.y)*230./(d2+18.)*smoothstep(900.,300.,d2); }
+vec3 lampLight(vec3 p,vec3 n){
+  if(p.y>15.||p.y<0.||p.x<-572.) return vec3(0.);
+  float d=p.z-shoreZ(p.x); if(d<-40.||d>1500.) return vec3(0.);
+  vec3 s=vec3(0.); float k=floor(p.x/${LAMP}.)*${LAMP}.;
+  vec3 q=vec3(p.x,p.y,d);
+  if(d<46.){ s+=lampAt(q,n,vec3(k,12.6,16.5)); s+=lampAt(q,n,vec3(k+${LAMP}.,12.6,16.5)); }
+  if(d>40.){
+    float row=${ROW0}.+${PZ}.*floor((d-${ROW0}.)/${PZ}.+.5); float side=d>row||row<52.?7.:-7.;
+    s+=lampAt(q,n,vec3(k+16.,11.,row+side)); s+=lampAt(q,n,vec3((p.x>k+16.?k+48.:k-16.),11.,row+side));
+    float col=${PX}.*floor(p.x/${PX}.+.5); float sx=p.x>col?7.:-7.; float kd=floor((d-60.)/28.)*28.+60.;
+    if(d>60.){ s+=lampAt(q,n,vec3(col+sx,11.,kd)); s+=lampAt(q,n,vec3(col+sx,11.,kd+28.)); }
+  }
+  return s*uNight;
+}`
+
+export const REFL_GLSL = /* glsl */ `
+uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflY;
+// 単一の平面反射を海面と濡れた路面で共用する（視線と基準面の交点へ投影し直す）
+vec3 planar(vec3 wp,vec2 off,float stretch){
+  vec3 C=cameraPosition; vec3 p=C+(wp-C)*((C.y-uReflY)/max(C.y-wp.y,.01));
+  vec4 q=uReflMat*vec4(p,1.); vec2 uv=q.xy/q.w+off;
+  vec3 s=vec3(0.); float j=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837)))+uTime*11.3);
+  for(int i=0;i<8;i++){ float f=(float(i)+j)/8.-.5; s+=min(texture2D(uRefl,clamp(uv+vec2(f*stretch*.12,f*stretch),.002,.998)).rgb,vec3(9.)); }
+  return s/8.;
+}`
+
+export interface PatchOpt {
+  key: string
+  uniforms?: Record<string, THREE.IUniform>
+  vertPars?: string; vertPre?: string; vert?: string
+  fragPars?: string; color?: string; rough?: string; normal?: string; emis?: string
+  /** 直達光に掛ける GLSL 式 */
+  direct?: string
+  lamps?: boolean; refl?: boolean; additive?: boolean
+}
+
+/** 標準マテリアルに大気・街灯・任意の GLSL を注入する */
+export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
+  mat.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, U, o.uniforms || {})
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uTime; ${o.vertPars || ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertPre || ''}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        { vec4 w4=vec4(transformed,1.);
+        #ifdef USE_INSTANCING
+          w4=instanceMatrix*w4;
+        #endif
+        vWP=(modelMatrix*w4).xyz; }
+        ${o.vert || ''}`)
+    let f = s.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; ${NOISE_GLSL}${ATMOS_GLSL}${o.lamps ? LAMP_GLSL : ''}${o.refl ? REFL_GLSL : ''}${o.fragPars || ''}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${o.color || ''}`)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${o.rough || ''}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${o.normal || ''}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        ${o.lamps ? 'totalEmissiveRadiance+=diffuseColor.rgb*lampLight(vWP,inverseTransformDirection(normal,viewMatrix));' : ''}
+        ${o.emis || ''}`)
+      .replace('#include <fog_fragment>', o.additive
+        ? '{ vec3 ins; gl_FragColor.rgb*=fogExt(vWP,ins); }'
+        : '{ vec3 ins; vec3 ex=fogExt(vWP,ins); gl_FragColor.rgb=gl_FragColor.rgb*ex+ins*(1.-ex); }')
+    if (o.direct) {
+      f = f.replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
+        'getDirectionalLightInfo( directionalLight, directLight );',
+        `getDirectionalLightInfo( directionalLight, directLight ); directLight.color*=${o.direct};`))
+    }
+    s.fragmentShader = f
+  }
+  mat.customProgramCacheKey = () => o.key
+  return mat
+}
+
+/** 継ぎ目のないノイズ: RG=法線, B=高さ, A=別オクターブ */
+export function makeNoiseTexture(size = 512) {
+  const hash = (x: number, y: number, s: number) => {
+    let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041)
+    n = Math.imul(n ^ (n >>> 13), 1274126177)
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+  }
+  const tile = (x: number, y: number, per: number, s: number) => {
+    const X = (x / size) * per, Y = (y / size) * per
+    const ix = Math.floor(X), iy = Math.floor(Y)
+    let fx = X - ix, fy = Y - iy
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy)
+    const a = hash(ix % per, iy % per, s), b = hash((ix + 1) % per, iy % per, s)
+    const e = hash(ix % per, (iy + 1) % per, s), d = hash((ix + 1) % per, (iy + 1) % per, s)
+    return a + (b - a) * fx + (e - a) * fy + (a - b - e + d) * fx * fy
+  }
+  const H = new Float32Array(size * size), G = new Float32Array(size * size)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    let v = 0, w = 0, a = 0.5
+    for (let o = 0, p = 6; o < 6; o++, p *= 2) {
+      v += a * (1 - Math.abs(2 * tile(x, y, p, o) - 1)) * (o < 2 ? 0.8 : 1)
+      w += a * tile(x, y, p, o + 20)
+      a *= 0.52
+    }
+    H[y * size + x] = v; G[y * size + x] = w
+  }
+  const data = new Uint8Array(size * size * 4)
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = y * size + x
+    const dx = H[y * size + ((x + 1) % size)]! - H[y * size + ((x + size - 1) % size)]!
+    const dy = H[((y + 1) % size) * size + x]! - H[((y + size - 1) % size) * size + x]!
+    data[i * 4] = THREE.MathUtils.clamp(128 + dx * 1100, 0, 255)
+    data[i * 4 + 1] = THREE.MathUtils.clamp(128 + dy * 1100, 0, 255)
+    data[i * 4 + 2] = THREE.MathUtils.clamp(H[i]! * 255, 0, 255)
+    data[i * 4 + 3] = THREE.MathUtils.clamp(G[i]! * 255, 0, 255)
+  }
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat)
+  t.wrapS = t.wrapT = THREE.RepeatWrapping
+  t.generateMipmaps = true
+  t.minFilter = THREE.LinearMipmapLinearFilter
+  t.magFilter = THREE.LinearFilter
+  t.anisotropy = 8
+  t.needsUpdate = true
+  return t
+}
+
+export function makeSky() {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: U as Record<string, THREE.IUniform>,
+    vertexShader: 'varying vec3 vD; uniform float uRevZ; void main(){ vD=position; vec4 p=projectionMatrix*mat4(mat3(viewMatrix))*vec4(position,1.); gl_Position=vec4(p.xy,uRevZ>.5?0.:p.w,p.w); }',
+    fragmentShader: /* glsl */ `
+      varying vec3 vD; uniform float uCloud; uniform vec3 uCloudLit,uCloudDark;
+      ${NOISE_GLSL}${ATMOS_GLSL}
+      void main(){
+        vec3 d=normalize(vD); vec3 col=skyBase(d);
+        if(d.y>0.){
+          float m=max(dot(d,uSunDir),0.);
+          // 層雲: 横に引き伸ばした fbm を 2 層
+          vec2 p=d.xz/(d.y+.16);
+          vec2 q=p*vec2(.55,1.5)+uTime*.0025;
+          float w=fbm2(q+fbm2(q*1.7+3.)*1.3);
+          float cov=smoothstep(.74-uCloud*.5,1.02-uCloud*.35,w);
+          float lit=clamp((w-fbm2(q+normalize(uSunDir.xz)*.14+fbm2(q*1.7+3.)*1.3))*3.+.45,0.,1.);
+          vec3 cc=mix(uCloudDark,uCloudLit,lit)+uSunCol*pow(m,10.)*.25;
+          col=mix(col,cc,cov*.8*smoothstep(.0,.22,d.y));
+          float cir=smoothstep(.5,.9,fbm2(p*vec2(.28,2.6)*1.6+9.))*.22*uCloud;
+          col=mix(col,uCloudLit,cir*smoothstep(.04,.3,d.y));
+          col+=uSunCol*smoothstep(.99985,.99994,m)*14.*(1.-cov)*step(uCloud,.6);
+          // 薄明の星
+          vec2 sp=floor(d.xz/(d.y+.4)*420.); float st=step(.9988,h21(sp));
+          col+=st*h21(sp+7.)*.28*smoothstep(.8,1.,uNight)*smoothstep(.25,.7,d.y)*(1.-cov);
+        } else col=mix(col,col*.28,smoothstep(0.,-.25,d.y));
+        gl_FragColor=vec4(col,1.);
+      }`,
+  })
+  const m = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 32), mat)
+  m.frustumCulled = false
+  m.renderOrder = -100
+  return m
+}
+
+export function setPreset(p: Preset) {
+  U.uSunDir.value.set(...p.sun).normalize()
+  U.uSunCol.value.set(p.sunCol)
+  U.uZenith.value.set(p.zenith); U.uMid.value.set(p.mid)
+  U.uHorizon.value.set(p.horizon); U.uSunside.value.set(p.sunside)
+  U.uFog.value = p.fog; U.uMist.value = p.mist; U.uNight.value = p.night
+  U.uCloud.value = p.cloud; U.uCloudLit.value.set(p.cloudLit); U.uCloudDark.value.set(p.cloudDark)
+  U.uSea.value.set(p.sea)
+}
+
+// ---- 光のにじみ（全ての灯りを 1 つの Points にまとめる） ----
+export class GlowField {
+  pos: number[] = []; col: number[] = []; dat: number[] = []
+  points!: THREE.Points
+  add(x: number, y: number, z: number, color: THREE.ColorRepresentation, size: number, power = 1, blink = 0) {
+    const k = new THREE.Color(color)
+    this.pos.push(x, y, z); this.col.push(k.r * power, k.g * power, k.b * power); this.dat.push(size, blink)
+    return this.pos.length / 3 - 1
+  }
+  build(dynamic = false) {
+    const g = new THREE.BufferGeometry()
+    const p = new THREE.Float32BufferAttribute(this.pos, 3)
+    if (dynamic) p.setUsage(THREE.DynamicDrawUsage)
+    g.setAttribute('position', p)
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3))
+    g.setAttribute('dat', new THREE.Float32BufferAttribute(this.dat, 2))
+    const m = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: U as Record<string, THREE.IUniform>,
+      vertexShader: /* glsl */ `
+        attribute vec3 color; attribute vec2 dat; varying vec3 vC; uniform float uPxH;
+        ${NOISE_GLSL}${ATMOS_GLSL}
+        void main(){
+          vec4 mv=modelViewMatrix*vec4(position,1.); vec3 wp=(modelMatrix*vec4(position,1.)).xyz;
+          gl_Position=projectionMatrix*mv;
+          float s=dat.x*projectionMatrix[1][1]*uPxH*.5/max(-mv.z,.1);
+          float k=min(s/2.2,1.); gl_PointSize=clamp(s,2.2,480.);
+          vec3 ins; vC=color*fogExt(wp,ins)*k*mix(.45,1.,uNight);
+          if(dat.y>0.) vC*=.06+pow(max(sin(uTime*dat.y+position.x*.37),0.),14.);
+        }`,
+      fragmentShader: `varying vec3 vC; void main(){ float r=length(gl_PointCoord-.5)*2.; if(r>1.)discard;
+        float f=1.-r; gl_FragColor=vec4(vC*(f*f*f*.32+exp(-r*r*70.)*1.1),1.); }`,
+    })
+    this.points = new THREE.Points(g, m)
+    this.points.frustumCulled = false
+    this.points.renderOrder = 10
+    return this.points
+  }
+}

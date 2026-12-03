@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { LAMP, PX, PZ, ROW0, SHORE_GLSL } from './world'
+import { RG } from './roads'
+import { LAMP, SHORE_GLSL } from './world'
 
 // ---- 時間帯・天候プリセット ----
 export interface Preset {
@@ -14,31 +15,37 @@ export interface Preset {
 }
 export const PRESETS: Record<string, Preset> = {
   blue: {
-    name: 'ブルーアワー', sun: [-0.86, 0.1, 0.5], sunCol: 0xffb48c, sunI: 0.75,
+    name: 'ブルーアワー', sun: [0.86, 0.1, 0.5], sunCol: 0xffb48c, sunI: 0.75,
     zenith: 0x364a70, mid: 0x62739a, horizon: 0x7f86a0, sunside: 0xc2948c,
     fog: 0.00015, mist: 0.001, cloud: 0.25, cloudLit: 0xa08fa6, cloudDark: 0x4e5f88,
     night: 1, env: 0.5, exposure: 0.82, sea: 0x0c1a2a,
   },
   dusk: {
-    name: '薄暮', sun: [-0.72, 0.17, 0.66], sunCol: 0xffab78, sunI: 2.9,
+    name: '薄暮', sun: [0.72, 0.17, 0.66], sunCol: 0xffab78, sunI: 2.9,
     zenith: 0x6f7789, mid: 0x9d948f, horizon: 0x8087a0, sunside: 0xd9a685,
     fog: 0.00019, mist: 0.0012, cloud: 0.28, cloudLit: 0xc7aa9c, cloudDark: 0x81808c,
     night: 0.85, env: 0.85, exposure: 0.86, sea: 0x1a2a3c,
   },
   fog: {
-    name: '海霧', sun: [-0.55, 0.3, -0.75], sunCol: 0xe6efee, sunI: 0.8,
+    name: '海霧', sun: [0.55, 0.3, -0.75], sunCol: 0xe6efee, sunI: 0.8,
     zenith: 0x58798f, mid: 0x7d9fb0, horizon: 0x7296a9, sunside: 0xc2d2d2,
     fog: 0.00032, mist: 0.0018, cloud: 0.8, cloudLit: 0xc6d6d8, cloudDark: 0x56788d,
     night: 0.8, env: 0.65, exposure: 0.9, sea: 0x2b4648,
   },
   golden: {
-    name: '黄金時', sun: [-0.68, 0.24, 0.68], sunCol: 0xffc48c, sunI: 4.2,
+    name: '黄金時', sun: [0.68, 0.24, 0.68], sunCol: 0xffc48c, sunI: 4.2,
     zenith: 0x7788a2, mid: 0xb3a598, horizon: 0xb49c8a, sunside: 0xf0bd8a,
     fog: 0.00018, mist: 0.0009, cloud: 0.38, cloudLit: 0xf2cfae, cloudDark: 0x9a8f90,
     night: 0.55, env: 0.75, exposure: 0.84, sea: 0x28363c,
   },
+  noon: {
+    name: '真昼', sun: [0.35, 0.82, -0.45], sunCol: 0xfff2dc, sunI: 4.6,
+    zenith: 0x2f6fb4, mid: 0x7fb0d6, horizon: 0xa9c9dc, sunside: 0xd2e0e4,
+    fog: 0.00007, mist: 0.0002, cloud: 0.3, cloudLit: 0xffffff, cloudDark: 0x9fb4c6,
+    night: 0.05, env: 0.85, exposure: 0.72, sea: 0x0c3a58,
+  },
   sunset: {
-    name: '落日', sun: [-0.815, 0.085, -0.58], sunCol: 0xff9a58, sunI: 3.2,
+    name: '落日', sun: [0.815, 0.085, -0.58], sunCol: 0xff9a58, sunI: 3.2,
     zenith: 0x7fa0b4, mid: 0xb9c3bc, horizon: 0xd8ab84, sunside: 0xffb565,
     fog: 0.00013, mist: 0.0005, cloud: 0.3, cloudLit: 0xffd9ae, cloudDark: 0x93a0a8,
     night: 0.75, env: 0.6, exposure: 0.84, sea: 0x24404c,
@@ -53,6 +60,10 @@ export const U = {
   uFog: { value: 0 }, uMist: { value: 0 }, uNight: { value: 1 },
   uCloud: { value: 0 }, uCloudLit: { value: c() }, uCloudDark: { value: c() }, uSea: { value: c() },
   uNoise: { value: null as THREE.Texture | null },
+  /** 海岸線までの符号付き距離 */
+  uCoast: { value: null as THREE.Texture | null },
+  /** 道路の格子・線分（roads.ts）と、街灯の位置 */
+  uRoadG: { value: null as THREE.Texture | null }, uRoadL: { value: null as THREE.Texture | null }, uLamp: { value: null as THREE.Texture | null },
   uRefl: { value: null as THREE.Texture | null },
   uReflMat: { value: new THREE.Matrix4() }, uReflY: { value: 4 },
   uPxH: { value: 800 },
@@ -97,29 +108,31 @@ vec3 fogExt(vec3 wp,out vec3 ins){
     float s=abs(d.y)>.001 ? a/d.y : (cameraPosition.y>620.&&cameraPosition.y<1500. ? L : 0.); vec2 m=wp.xz-d.xz*s*.5;
     float k=vn(m*.0005+uTime*.003)*.75+vn(m*.0017-uTime*.004)*.25;
     od+=.0008*s/(1.+s/1600.)*smoothstep(.38,.8,k)*smoothstep(300.,1200.,L)
-      *(1.-smoothstep(1050.,1500.,min(wp.y,cameraPosition.y)))*smoothstep(620.,900.,max(wp.y,cameraPosition.y)); // 層の上下端をぼかす
+      *(1.-smoothstep(1050.,1500.,min(wp.y,cameraPosition.y)))*smoothstep(620.,900.,max(wp.y,cameraPosition.y))*mix(1.,.12,smoothstep(2500.,6000.,cameraPosition.y)); // 高空からは島が見えるよう薄くし、 層の上下端をぼかす
   }
   ins=skyBase(normalize(vec3(d.x,max(d.y,0.)*.6+.015,d.z)));
   return exp(-od*vec3(.86,1.,1.14));
 }
 `
 
-// 街灯は規則配置なので解析的に最寄りの灯りだけ評価する
+// 海岸通りの街灯は規則配置なので解析的に、街なかの街灯は格子テクスチャから、最寄りだけ評価する
 const LAMP_GLSL = /* glsl */ `
 ${SHORE_GLSL}
 vec3 lampAt(vec3 p,vec3 n,vec3 l){ vec3 v=l-p; float d2=dot(v,v); v/=sqrt(d2);
   return vec3(1.,.66,.36)*(max(dot(n,v),0.)*.8+.2)*smoothstep(-.1,.75,v.y)*230./(d2+18.)*smoothstep(900.,300.,d2); }
+uniform sampler2D uLamp;
 vec3 lampLight(vec3 p,vec3 n){
-  if(p.y>15.||p.y<0.||p.x<-572.) return vec3(0.);
-  float d=p.z-shoreZ(p.x); if(d<-40.||d>1500.) return vec3(0.);
-  vec3 s=vec3(0.); float k=floor(p.x/${LAMP}.)*${LAMP}.;
-  vec3 q=vec3(p.x,p.y,d);
-  if(d<46.){ s+=lampAt(q,n,vec3(k,12.6,16.5)); s+=lampAt(q,n,vec3(k+${LAMP}.,12.6,16.5)); }
-  if(d>40.){
-    float row=${ROW0}.+${PZ}.*floor((d-${ROW0}.)/${PZ}.+.5); float side=d>row||row<52.?7.:-7.;
-    s+=lampAt(q,n,vec3(k+16.,11.,row+side)); s+=lampAt(q,n,vec3((p.x>k+16.?k+48.:k-16.),11.,row+side));
-    float col=${PX}.*floor(p.x/${PX}.+.5); float sx=p.x>col?7.:-7.; float kd=floor((d-60.)/28.)*28.+60.;
-    if(d>60.){ s+=lampAt(q,n,vec3(col+sx,11.,kd)); s+=lampAt(q,n,vec3(col+sx,11.,kd+28.)); }
+  vec3 s=vec3(0.);
+  if(inTown(p.x)>.5&&p.y<15.){
+    float d=p.z-shoreZ(p.x); if(d<-40.) return s;
+    if(d<46.){ float k=floor(p.x/${LAMP}.)*${LAMP}.; vec3 q=vec3(p.x,p.y,d); s+=lampAt(q,n,vec3(k,12.6,16.5)); s+=lampAt(q,n,vec3(k+${LAMP}.,12.6,16.5)); }
+  }
+  ivec2 b=ivec2(floor((p.xz-vec2(${RG.x0}.,${RG.z0}.))/${RG.s}.-.5));
+  if(b.x<0||b.y<0||b.x>=${RG.w - 1}||b.y>=${RG.h - 1}) return s*uNight;
+  for(int i=0;i<4;i++){
+    ivec2 c=b+ivec2(i%2,i/2); vec4 l=texelFetch(uLamp,c,0); if(l.a<.5) continue;
+    vec3 w=vec3(vec2(c).x*${RG.s}.+${RG.x0}.+l.x,l.y,vec2(c).y*${RG.s}.+${RG.z0}.+l.z); vec2 h=w.xz-p.xz;
+    s+=lampAt(p,n,w)*smoothstep(260.,90.,dot(h,h)); // 参照する 2×2 格子の外へ光がはみ出さない範囲に絞る
   }
   return s*uNight;
 }`

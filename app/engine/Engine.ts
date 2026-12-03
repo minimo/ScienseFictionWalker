@@ -5,25 +5,38 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { GlowField, PRESETS, U, makeNoiseTexture, makeSky, setPreset } from './atmosphere'
 import { Ambience } from './audio'
-import { makeCity, makeStreetProps } from './city'
+import { makeBuildings } from './buildings'
+import { makeCityHall } from './cityhall'
+import { makeCrossing, type Crossing } from './crossing'
+import { inArcade, makeMarket } from './market'
+import { makeBusTerminal, makeTerminal } from './landmarks'
+import { isDowntown, makeRoadTextures, placeLamps } from './roads'
+import { makeStreetProps, makeTrees } from './city'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
 import type { Ship } from './ships/kit'
 import { cullers } from './lod'
-import { PlanarReflection, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
-import { PIER, clamp, height, resolve, shore, walkHeight } from './world'
+import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
+import { HALL, PIER, PLACES, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, walkHeight } from './world'
 
-export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean }
-// yaw: 0 で -Z（海）方向、正で左
+export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean; /** 上空の視点の高度 */ alt?: number; /** 数字キーのない視点（?view=11 以降）。草木の密度には影響させない */ extra?: boolean }
+// yaw: 0 で -Z（南）方向、正で左（東）。π で北
 export const VIEWS: View[] = [
-  { name: '海岸高速', sub: 'C1 アンヴィル', x: 1476, z: -321, yaw: 0.14, pitch: 0.11, fov: 40, preset: 'blue' },
-  { name: '岬の丘', sub: 'LN-003 グランドアーク', x: -850, z: -40, yaw: 0.42, pitch: 0.02, fov: 40, preset: 'dusk' },
-  { name: '東の遊歩道', sub: 'T-03 モノリス', x: 1476, z: -356, yaw: -0.34, pitch: 0.22, fov: 50, preset: 'fog' },
-  { name: '連絡船桟橋', sub: 'LN-057 ハルシオン', x: 156, z: -60, yaw: 0, pitch: 0.28, fov: 66, preset: 'golden' },
-  { name: '砂浜', sub: 'M-7 メリディアン', x: -250, z: -22, yaw: 1, pitch: 0.12, fov: 42, preset: 'sunset' },
+  { name: '海岸通り', sub: 'C1 アンヴィル', x: -1156, z: shore(-1156) + 35, yaw: -0.5, pitch: 0.11, fov: 40, preset: 'blue' },
+  { name: 'バンナ岳', sub: '市街と連絡船を見下ろす', x: -675, z: 3858, yaw: -0.2, pitch: -0.03, fov: 40, preset: 'golden' },
+  { name: '東の遊歩道', sub: 'T-03 モノリス', x: -1156, z: shore(-1156) + 7, yaw: 0.34, pitch: 0.22, fov: 50, preset: 'fog' },
+  { name: '離島ターミナル', sub: 'LN-057 ハルシオン', x: 168, z: 46, yaw: 0, pitch: 0.3, fov: 70, preset: 'golden' },
+  { name: '真栄里ビーチ', sub: 'ターミナルの連絡船と夕日', x: -760, z: shore(-760) - 24, yaw: -1.45, pitch: 0.14, fov: 64, preset: 'sunset' },
   { name: '高架トラム', sub: '車窓から軌道塔を望む', x: 0, z: 0, yaw: 0, pitch: 0.02, fov: 56, preset: 'golden', tram: true },
-  { name: '市街地', sub: '湾岸中央区', x: 192, z: 190, yaw: 0.02, pitch: 0.1, fov: 60, preset: 'blue' },
+  { name: '市街地', sub: '美崎町', x: 66, z: 306, yaw: 0.46, pitch: 0.12, fov: 62, preset: 'blue' },
+  { name: '川平湾', sub: '島の北西の入り江', x: 1500, z: 13558, yaw: 2.05, pitch: -0.05, fov: 60, preset: 'noon' },
+  { name: '平久保崎', sub: '島の最北端', x: -16052, z: 30080, yaw: 3.0, pitch: 0.02, fov: 60, preset: 'noon' },
+  { name: '石垣島上空', sub: '島の全景', x: -2500, z: -7000, yaw: 2.98, pitch: -0.82, fov: 66, preset: 'noon', alt: 19000 },
+  { name: '730交差点', sub: '730記念碑', x: -41.6, z: 91.6, yaw: 4.15, pitch: -0.02, fov: 58, preset: 'noon', extra: true },
+  { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
+  { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
+  { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
 ]
 
 const FinalShader = {
@@ -59,6 +72,7 @@ const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0)
 const next = () => new Promise(r => setTimeout(r, 16))
 
 export class Engine {
+  private crossing!: Crossing
   r: THREE.WebGLRenderer
   scene = new THREE.Scene()
   cam = new THREE.PerspectiveCamera(55, 1, 0.12, 70000)
@@ -115,14 +129,19 @@ export class Engine {
     this.envScene.add(makeSky())
     this.pmrem = new THREE.PMREMGenerator(this.r)
     const glow = new GlowField()
-    progress('海岸線と岬を造成中', 0.12); await next()
-    const terrain = makeTerrain()
+    progress('石垣島を造成中', 0.12); await next()
+    const { group: houses, yards, density } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow)
+    const roads = makeRoadTextures(), { lamps, texture } = placeLamps(density)
+    U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
+    U.uCoast.value = makeCoastTexture(yards)
+    const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra)
+    const terrain = makeTerrain(spots)
     const v2 = VIEWS[1]!
     const grass = (this.grass = makeGrass(v2.x, v2.z - 6))
     this.water = makeWater()
     s.add(terrain, grass, this.water)
-    progress('湾岸都市を建設中', 0.3); await next()
-    s.add(makeCity(glow), makeStreetProps(glow))
+    progress('港町と集落を建設中', 0.3); await next()
+    s.add(houses, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet(glow)
     s.add(this.fleet.group)
@@ -131,7 +150,7 @@ export class Engine {
     this.life = new Life(v2)
     this.tram = new Tram()
     s.add(this.life.group, this.tram.group, glow.build())
-    this.refl.hidden.push(this.water, grass, ...this.fleet.small())
+    this.refl.hidden.push(this.water, grass, houses, ...this.fleet.small())
 
     const sh = this.sun.shadow
     this.sun.castShadow = true
@@ -177,14 +196,14 @@ export class Engine {
     const v = VIEWS[i]
     if (!v) return
     this.inTram = !!v.tram
-    this.flying = false
+    this.flying = !!v.alt
     this.ship = null
     this.tick = 0
     this.tYaw = this.yaw = v.yaw; this.tPitch = this.pitch = v.pitch
     this.tFov = this.cam.fov = v.fov
     this.cam.updateProjectionMatrix()
     this.vel.set(0, 0, 0)
-    if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.x = -40; this.tram.update(0) } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
+    if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.x = -900; this.tram.update(0) } else if (v.alt) { this.pos.set(v.x, v.alt, v.z); const t = VIEWS[3]!; this.takeoff.set(t.x, walkHeight(t.x, t.z), t.z); this.takeoffShip = null } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
     this.setTime(v.preset)
   }
   shipList() { return this.fleet.catalog.map(c => ({ file: c.file, name: c.name })) }
@@ -295,16 +314,16 @@ export class Engine {
     const to = this.pos.clone().addScaledVector(this.vel, dt), hit = this.collider.move(this.pos, to, 12)
     if (hit.distanceToSquared(to) > 1e-4) this.vel.copy(hit).sub(this.pos).divideScalar(dt)
     this.pos.copy(hit)
-    this.pos.x = clamp(this.pos.x, -22000, 12000)
-    this.pos.z = clamp(this.pos.z, -24000, 5000)
-    this.pos.y = clamp(this.pos.y, Math.max(0.5, walkHeight(this.pos.x, this.pos.z)), 7000)
+    this.pos.x = clamp(this.pos.x, -34000, 24000)
+    this.pos.z = clamp(this.pos.z, -24000, 46000)
+    this.pos.y = clamp(this.pos.y, Math.max(0.5, walkHeight(this.pos.x, this.pos.z)), 22000)
     this.cam.position.set(this.pos.x, this.pos.y + 1.68, this.pos.z)
     this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
   }
   toggleTram() {
     if (this.inTram) {
       this.inTram = false
-      const x = clamp(this.tram.x, -450, 540)
+      const x = clamp(this.tram.x, Tram.X0, Tram.X1)
       this.pos.set(x, 4, shore(x) + 46); this.yaw = this.tYaw += this.tram.train.rotation.y
     } else { this.inTram = true; this.local.set(0, 0, 0.7); this.tYaw = this.yaw = 0 }
   }
@@ -318,8 +337,8 @@ export class Engine {
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
       if (e.repeat) return
       this.keys.add(e.code)
-      const n = /^Digit([1-7])$/.exec(e.code)
-      if (n) this.go(+n[1]! - 1)
+      const n = /^Digit([0-9])$/.exec(e.code)
+      if (n) this.go((+n[1]! + 9) % 10)
       if (e.code === 'KeyT') { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
       if (e.code === 'KeyE' && (this.inTram || this.nearTram())) this.toggleTram()
       if (e.code === 'KeyF') this.toggleFly()
@@ -405,6 +424,7 @@ export class Engine {
     U.uTime.value = this.time
     this.tram.update(dt)
     this.life.update(this.time, dt)
+    this.crossing.update(this.time)
     this.fleet.update(this.time)
     this.move(dt)
     // 近景の影はカメラ周辺だけに落とす（テクセル単位でスナップ）
@@ -430,20 +450,28 @@ export class Engine {
   }
 
   place() {
-    if (this.inTram) return '高架トラム 湾岸環状線'
+    if (this.inTram) return '高架トラム 石垣臨港線'
     const { x, z } = this.pos, d = z - shore(x)
     if (this.ship) return `${this.ship.name} 船上　高度 ${Math.round(this.pos.y)} m`
     if (this.flying) {
-      let best = '湾上空', m = 1
+      let best = coast(x, z) > 0 || this.pos.y > 8000 ? '石垣島上空' : '海上', m = 1
       for (const s of this.fleet.ships) {
         const k = this.pos.distanceTo(s.group.position) / (s.radius * s.scale)
         if (k < m) { m = k; best = s.name }
       }
       return `${best}　高度 ${Math.round(this.pos.y)} m　${Math.round(this.vel.length())} m/s`
     }
-    if ((z < -60 && Math.abs(x - 160) < 70) || (z < -3 && Math.abs(x - 160) < 7.5 && this.pos.y > 3.8)) return z < PIER.z1 + 30 ? '連絡船発着場' : '連絡船桟橋'
-    if (x < -520) return '岬の丘'
-    return d < -5 ? '砂浜' : d < 14 ? '遊歩道' : d < 43 ? '海岸高速' : '湾岸中央区'
+    if (z < -3 && this.pos.y > 3.8 && coast(x, z) < 0 && x > -10 && x < 360) return Math.abs(x - PIER.x) > 60 && z < quaySouth(x) - 1 || (Math.abs(x - PIER.x) > PIER.w + 1 && z < quaySouth(x) - 1 && z > -140) ? '離島桟橋' : z > quaySouth(x) - 2 && z > -96 ? '離島ターミナル' : z < PIER.z1 + 20 ? '連絡船発着場' : '連絡船桟橋'
+    if (Math.hypot(x + 60, z - 88) < 34) return '730交差点'
+    if (Math.hypot(x - 145, z - 340) < 54) return '旧市役所'
+    if (Math.hypot(x + 92, z - 250) < 26) return '公設市場'
+    if (inArcade(x, z)) return '市場アーケード'
+    if (x > -30 && x < 92 && z > 72 && z < 116) return 'バスターミナル'
+    if (inTown(x) && d < TOWN.depth) return d < -5 ? '砂浜' : d < 14 ? '遊歩道' : d < 43 ? '海岸通り' : '石垣市街'
+    if (isDowntown(x, z)) return '石垣市街'
+    let best = '', m = 2200
+    for (const p of PLACES) { const k = Math.hypot(p.x - x, p.z - z); if (k < m) { m = k; best = p.name } }
+    return best || '石垣島'
   }
 
   private emit() {
@@ -475,7 +503,7 @@ export class Engine {
           this.fast = 0
         }
         const x = this.pos.x, z = this.pos.z, hd = Math.hypot(x - PIER.x, z - PIER.padZ)
-        this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, z - shore(x)) / 90 - Math.max(0, this.pos.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
+        this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, coast(x, z)) / 90 - Math.max(0, this.pos.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
         this.noteT = Math.max(0, this.noteT - 1)
         if (!this.noteT) this.note = ''
         this.emit()

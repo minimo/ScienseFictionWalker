@@ -2,8 +2,10 @@ import * as THREE from 'three'
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GlowField, patch } from './atmosphere'
 import { M4, glowMat, instanced, simpleMat } from './city'
+import { holdCars } from './crossing'
 import { cullers } from './lod'
-import { PIER, colliders, rng, shore, shoreSlope, walkHeight } from './world'
+import { Mover, parkingSpots } from './roads'
+import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
 const merge = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map(g => (g.index ? g.toNonIndexed() : g)))
 
@@ -59,24 +61,31 @@ const humanMat = (walk: boolean, env = 1) => patch(new THREE.MeshStandardMateria
 export class Life {
   group = new THREE.Group()
   glow = new GlowField()
-  private walkers: { x: number; off: number; v: number; s: number; pier?: boolean; st?: number }[] = []
+  private walkers: { x: number; off: number; v: number; s: number; pier?: boolean }[] = []
+  /** 実際の道路網を行き来する人と車 */
+  private folk: { m: Mover; s: number }[] = []
+  private street: Mover[] = []
   private wm!: THREE.InstancedMesh
   private wc!: ReturnType<typeof cullers.add>
   private cc: ReturnType<typeof cullers.add>[] = []
   private cars: { s: number; v: number; lane: number; k: number }[] = []
   private carMeshes: THREE.InstancedMesh[] = []
   private head0 = 0
-  private static X0 = -575
-  private static X1 = 3600
+  private static X0 = TOWN.sx0 + 10
+  private static X1 = TOWN.sx1 - 10
 
   constructor(view: { x: number; z: number }) {
     const r = rng(31)
     // 歩行者
-    for (let i = 0; i < 90; i++) this.walkers.push({ x: -500 + r() * 1400, off: i < 64 ? 2 + r() * 7.5 : 60.5 + (r() < 0.5 ? 0 : -18.5) + (r() - 0.5) * 1.4, v: (0.9 + r() * 0.6) * (r() < 0.5 ? -1 : 1), s: 0.93 + r() * 0.13 })
-    for (let i = 0; i < 26; i++) this.walkers.push({ x: -20 - r() * 940, off: (r() - 0.5) * 10, v: (0.9 + r() * 0.5) * (r() < 0.5 ? -1 : 1), s: 0.93 + r() * 0.13, pier: true })
-    // 縦の街路を歩く人（off=x 座標、x=d 座標）
-    for (let i = 0; i < 90; i++) this.walkers.push({ x: 70 + r() * 380, st: Math.floor(r() * 7) * 96 - 192 + (r() < 0.5 ? -1 : 1) * (11.6 + r() * 1.2), off: 0, v: (0.9 + r() * 0.5) * (r() < 0.5 ? -1 : 1), s: 0.93 + r() * 0.13 })
-    this.wm = new THREE.InstancedMesh(...people('walk', humanMat(true), this.walkers.length), this.walkers.length)
+    for (let i = 0; i < 90; i++) this.walkers.push({ x: -500 + r() * 1300, off: i < 64 ? 2 + r() * 7.5 : 43.5 + r() * 2, v: (0.9 + r() * 0.6) * (r() < 0.5 ? -1 : 1), s: 0.93 + r() * 0.13 })
+    for (let i = 0; i < 26; i++) this.walkers.push({ x: quaySouth(PIER.x) - 8 - r() * 270, off: (r() - 0.5) * 10, v: (0.9 + r() * 0.5) * (r() < 0.5 ? -1 : 1), s: 0.93 + r() * 0.13, pier: true })
+    const core = { x: 120, z: 350, r: 560 }
+    for (let i = 0; i < 260; i++) { const sd = r() < 0.5 ? -1 : 1, j = r() * 0.5; this.folk.push({ m: new Mover(r, 'walk', 0.9 + r() * 0.5, s => sd * (s.type < 3 ? s.hw + 0.7 + j : s.type > 5 ? 0.3 : s.hw - 0.3 - j), core), s: 0.93 + r() * 0.13 }) }
+    for (let i = 0; i < 130; i++) { const v = 7 + r() * 5; this.street.push(new Mover(r, 'car', v, s => s.hw * 0.46, { x: -50, z: 600, r: 1400 })) }
+    // アーケードの買い物客
+    for (let i = 0; i < 26; i++) { const o = (r() - 0.5) * 2.4; this.folk.push({ m: new Mover(r, 'walk', 0.6 + r() * 0.5, s => (s.type > 5 ? o : s.hw + 0.8), { x: -95, z: 245, r: 70 }), s: 0.93 + r() * 0.13 }) }
+    const nw = this.walkers.length + this.folk.length
+    this.wm = new THREE.InstancedMesh(...people('walk', humanMat(true), nw), nw)
     this.wc = cullers.add(this.wm, 380, true)
     this.wm.frustumCulled = false
     this.wm.castShadow = true
@@ -84,6 +93,7 @@ export class Life {
     // 見物人
     const stand: THREE.Matrix4[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
     const put = (x: number, z: number, a: number, ph: boolean) => {
+      if (blocked(x, z, 0.4)) return
       const m = M4(x, walkHeight(x, z), z, 1, 0.93 + r() * 0.13, 1, a)
       if (ph) {
         photo.push(m); phones.push(m)
@@ -96,15 +106,16 @@ export class Life {
     for (let i = 0; i < 40; i++) { const x = -420 + r() * 900; put(x, shore(x) + 1.3, Math.PI + (r() - 0.5) * 0.6, r() < 0.4) }
     for (let i = 0; i < 34; i++) { const x = -400 + r() * 850; put(x, shore(x) - 12 - r() * 30, Math.PI + (r() - 0.5) * 2, r() < 0.2) }
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
+    for (const q of CROWD) put(q.x, q.z, q.a, false)
     const sm = instanced(...people('stand', humanMat(false), stand.length), stand, true), pm = instanced(...people('photo', humanMat(false), photo.length), photo, true)
     cullers.add(sm, 380); cullers.add(pm, 380)
     this.group.add(sm, pm)
     this.group.add(instanced(new THREE.BoxGeometry(0.16, 0.085, 0.012).translate(0, 1.79, 0.35), glowMat(0xcfe4ff, 2.2), phones))
 
     // 車
-    const n = 210
-    for (let i = 0; i < n; i++) {
-      this.cars.push({ s: Life.X0 + Math.pow(r(), 1.5) * (Life.X1 - Life.X0), v: 17 + r() * 6, lane: Math.floor(r() * 6), k: r() })
+    const n0 = 120, n = n0 + this.street.length
+    for (let i = 0; i < n0; i++) {
+      this.cars.push({ s: Life.X1 - Math.pow(r(), 1.3) * (Life.X1 - Life.X0), v: 17 + r() * 6, lane: Math.floor(r() * 6), k: r() })
     }
     this.buildCars(n)
     // 車輪まわり（順に 車体, 窓, 車輪, 泥除け, ホイール, 前照灯, 尾灯）は近くだけ描く
@@ -155,11 +166,9 @@ export class Life {
       return im
     }
     const r = rng(8), parked: THREE.Matrix4[] = []
-    for (let i = -3; i < 6; i++) for (let d = 78; d < 460; d += 7.2) for (const s of [-1, 1]) {
-      if (((d - 51) % 84) < 18 || ((d - 51) % 84) > 66 || r() < 0.5) continue
-      const x = i * 96 + s * 7.8, z = shore(x) + d
-      parked.push(M4(x, 4, z, 1, 1, 1, s > 0 ? Math.PI : 0))
-      colliders.push({ x0: x - 0.95, x1: x + 0.95, z0: z - 2.4, z1: z + 2.4 })
+    for (const p of [...parkingSpots(420), ...PARKED]) {
+      parked.push(M4(p.x, height(p.x, p.z), p.z, 1, 1, 1, p.a))
+      addCollider(p.x, p.z, 1.9, 4.8, p.a)
     }
     const b = mk(merge([body, cap(2.3, 1), cap(2.3, -1)].map((g) => { const q = g.index ? g.toNonIndexed() : g; q.deleteAttribute('uv'); return q })), paint, true)
     const pal = [0x15181d, 0x8d9299, 0xc9cbcd, 0x1d2b40, 0x4a1512, 0x2c3032]
@@ -181,16 +190,11 @@ export class Life {
     this.walkers.forEach((w, i) => {
       w.x += w.v * dt
       if (w.pier) {
-        if (w.x < PIER.z1 - 15 || w.x > -8) { w.v *= -1; w.x = Math.min(-8, Math.max(PIER.z1 - 15, w.x)) }
+        if (w.x < PIER.z1 - 15 || w.x > -64) { w.v *= -1; w.x = Math.min(-64, Math.max(PIER.z1 - 15, w.x)) }
         p.set(PIER.x + w.off, 4, w.x)
         q.setFromAxisAngle(up, w.v > 0 ? 0 : Math.PI)
-      } else if (w.st !== undefined) {
-        if (w.x < 64 || w.x > 465) { w.v *= -1; w.x = Math.min(465, Math.max(64, w.x)) }
-        const z = shore(w.st) + w.x
-        p.set(w.st, walkHeight(w.st, z), z)
-        q.setFromAxisAngle(up, w.v > 0 ? 0 : Math.PI)
       } else {
-        if (w.x < -520 || w.x > 900) { w.v *= -1; w.x = Math.min(900, Math.max(-520, w.x)) }
+        if (w.x < -520 || w.x > 860) { w.v *= -1; w.x = Math.min(860, Math.max(-520, w.x)) }
         const z = shore(w.x) + w.off
         p.set(w.x, walkHeight(w.x, z), z)
         q.setFromAxisAngle(up, (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x)))
@@ -198,24 +202,32 @@ export class Life {
       m.compose(p, q, sc.set(w.s, w.s, w.s)).toArray(this.wc.src, i * 16)
     })
 
+    this.folk.forEach(({ m: w, s }, i) => {
+      w.step(dt)
+      m.compose(p.set(w.x, walkHeight(w.x, w.z), w.z), q.setFromAxisAngle(up, w.a), sc.set(s, s, s)).toArray(this.wc.src, (this.walkers.length + i) * 16)
+    })
+
     const D = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
-    this.cars.forEach((c, i) => {
-      const dir = c.lane < 3 ? -1 : 1, sl = shoreSlope(c.s)
-      c.s += (dir * c.v * dt) / Math.sqrt(1 + sl * sl)
-      if (c.s < Life.X0) c.s = Life.X1
-      if (c.s > Life.X1) c.s = Life.X0
-      const a = (dir > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(sl)
-      const z = shore(c.s) + D[c.lane]!
-      m.compose(p.set(c.s, 4, z), q.setFromAxisAngle(up, a), sc.set(1, 1, 1))
+    const put = (i: number, x: number, y: number, z: number, a: number) => {
+      m.compose(p.set(x, y, z), q.setFromAxisAngle(up, a), sc.set(1, 1, 1))
       for (const k of this.cc) m.toArray(k.src, i * 16)
       const fx = Math.sin(a), fz = Math.cos(a), b = this.head0 + i * 4
       for (const s of [0, 1]) {
         const o = s ? 0.6 : -0.6
-        gp.setXYZ(b + s, c.s + fx * 2.5 + fz * o, 4.68, z + fz * 2.5 - fx * o)
-        gp.setXYZ(b + 2 + s, c.s - fx * 2.5 + fz * o, 4.78, z - fz * 2.5 - fx * o)
+        gp.setXYZ(b + s, x + fx * 2.5 + fz * o, y + 0.68, z + fz * 2.5 - fx * o)
+        gp.setXYZ(b + 2 + s, x - fx * 2.5 + fz * o, y + 0.78, z - fz * 2.5 - fx * o)
       }
+    }
+    this.cars.forEach((c, i) => {
+      // 道路の端では折り返して対向車線へ入る
+      if (c.s < Life.X0 || c.s > Life.X1) { c.lane = 5 - c.lane; c.s = Math.min(Life.X1, Math.max(Life.X0, c.s)) }
+      const dir = c.lane < 3 ? 1 : -1, sl = shoreSlope(c.s) // 左側通行: 海側の車線は西行き
+      c.s += (dir * c.v * dt) / Math.sqrt(1 + sl * sl)
+      put(i, c.s, 4, shore(c.s) + D[c.lane]!, (dir > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(sl))
     })
+    const hold = holdCars(t, this.street)
+    this.street.forEach((c, i) => { c.step(dt * (hold.get(c) ?? 1)); put(this.cars.length + i, c.x, height(c.x, c.z) + 0.02, c.z, c.a) })
     gp.needsUpdate = true
   }
 }
@@ -229,15 +241,19 @@ export class Tram {
   static D = 51
   static Y = 15
   static L = 22
+  /** 走行範囲 */
+  static X0 = TOWN.sx0 + 130
+  static X1 = TOWN.sx1 - 90
   constructor() {
     const r = rng(12)
     const unit = new THREE.BoxGeometry(1, 1, 1)
     const deck: THREE.Matrix4[] = [], pil: THREE.Matrix4[] = [], mast: THREE.Matrix4[] = []
-    for (let x = -590; x < 2700; x += 12) {
+    const b0 = TOWN.sx0 + 10
+    for (let x = b0; x < TOWN.sx1 - 12; x += 12) {
       const a = -Math.atan(shoreSlope(x + 6)), L = 12.1 / Math.cos(a), z = shore(x + 6) + Tram.D
       deck.push(M4(x + 6, Tram.Y - 0.75, z, L, 0.9, 5, a), M4(x + 6, Tram.Y - 0.2, z - 0.75, L, 0.18, 0.14, a), M4(x + 6, Tram.Y - 0.2, z + 0.75, L, 0.18, 0.14, a))
-      if ((x + 590) % 36 === 0 && x > -570) pil.push(M4(x, 8.8, shore(x) + Tram.D, 1.3, 10.6, 1.6, a), M4(x, 13.6, shore(x) + Tram.D, 1.3, 1, 5, a))
-      if ((x + 590) % 48 === 0 && x > -570) mast.push(M4(x, Tram.Y + 2.4, shore(x) + Tram.D - 2.6, 0.2, 6, 0.2), M4(x, Tram.Y + 5.2, shore(x) + Tram.D - 1.2, 0.12, 0.12, 3))
+      if ((x - b0) % 36 === 0) pil.push(M4(x, 8.8, shore(x) + Tram.D, 1.3, 10.6, 1.6, a), M4(x, 13.6, shore(x) + Tram.D, 1.3, 1, 5, a))
+      if ((x - b0) % 48 === 0) mast.push(M4(x, Tram.Y + 2.4, shore(x) + Tram.D - 2.6, 0.2, 6, 0.2), M4(x, Tram.Y + 5.2, shore(x) + Tram.D - 1.2, 0.12, 0.12, 3))
     }
     this.group.add(instanced(unit, simpleMat(0x4c4a47, 0.9), deck, true), instanced(unit, simpleMat(0x55524d, 0.9), pil, true), instanced(unit, simpleMat(0x1d2023, 0.5, 0.6), mast, true))
 
@@ -303,10 +319,10 @@ export class Tram {
     this.update(0)
   }
   update(dt: number) {
-    const sl = shoreSlope(this.x), edge = Math.min(1, Math.max(0.12, Math.min(this.x + 470, 1900 - this.x) / 160))
+    const sl = shoreSlope(this.x), edge = Math.min(1, Math.max(0.12, Math.min(this.x - Tram.X0 + 15, Tram.X1 + 10 - this.x) / 160))
     this.x += (this.dir * 17 * edge * dt) / Math.sqrt(1 + sl * sl)
-    if (this.x > 1890) this.dir = -1
-    if (this.x < -455) this.dir = 1
+    if (this.x > Tram.X1) this.dir = -1
+    if (this.x < Tram.X0) this.dir = 1
     this.train.position.set(this.x, Tram.Y, shore(this.x) + Tram.D)
     this.train.rotation.y = -Math.atan(shoreSlope(this.x))
     this.train.updateMatrixWorld(true)
@@ -318,9 +334,9 @@ function screenTex() {
   c.width = 256; c.height = 456
   const g = c.getContext('2d')!
   g.fillStyle = '#0a1a33'; g.fillRect(0, 0, 256, 456)
-  g.fillStyle = '#9fc8ff'; g.font = '700 30px "Hiragino Sans",sans-serif'; g.fillText('湾岸環状線', 18, 46)
+  g.fillStyle = '#9fc8ff'; g.font = '700 30px "Hiragino Sans",sans-serif'; g.fillText('石垣臨港線', 18, 46)
   g.font = '500 17px "Hiragino Sans",sans-serif'
-  ;['連絡船埠頭  2分', '東湾ターミナル 6分', '岬公園口  11分'].forEach((s, i) => g.fillText(s, 18, 88 + i * 30))
+  ;['離島ターミナル 2分', '真栄里ビーチ 6分', '白保方面  11分'].forEach((s, i) => g.fillText(s, 18, 88 + i * 30))
   g.strokeStyle = '#5c9cf0'; g.lineWidth = 3
   g.beginPath(); for (let i = 0; i < 60; i++) { const a = i / 60 * 6.28, q = 62 + 12 * Math.sin(a * 5); g.lineTo(128 + Math.cos(a) * q, 270 + Math.sin(a) * q * 0.9) } g.closePath(); g.stroke()
   g.fillStyle = '#ffbe78'; g.fillRect(18, 380, 150, 10); g.fillStyle = '#4c86d8'; g.fillRect(18, 400, 210, 8); g.fillRect(18, 418, 120, 8)

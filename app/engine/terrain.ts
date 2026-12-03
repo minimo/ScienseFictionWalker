@@ -1,47 +1,86 @@
 import * as THREE from 'three'
 import { U, patch, NOISE_GLSL, ATMOS_GLSL, REFL_GLSL } from './atmosphere'
-import { PX, PZ, ROW0, ST, SHORE_GLSL, height, rng, shore, smooth } from './world'
+import { ROAD_GLSL } from './roads'
+import { SDF, SHORE_GLSL, TOWN, coast, height, rng, sdfData, shore, smooth } from './world'
+
+/** R = 海岸線までの距離（CPU 側の coast() と同じ格子）、G = 宅地の度合い */
+export function makeCoastTexture(houses: Float32Array) {
+  const a = new Uint16Array(sdfData.length * 2)
+  sdfData.forEach((v, i) => { a[i * 2] = THREE.DataUtils.toHalfFloat(v); a[i * 2 + 1] = THREE.DataUtils.toHalfFloat(Math.min(1, houses[i]!)) })
+  const t = new THREE.DataTexture(a, SDF.w, SDF.h, THREE.RGFormat, THREE.HalfFloatType)
+  t.minFilter = t.magFilter = THREE.LinearFilter
+  t.needsUpdate = true
+  return t
+}
 
 function groundMaterial() {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 })
   return patch(m, {
     key: 'ground', lamps: true, refl: true,
     fragPars: /* glsl */ `
-      uniform sampler2D uNoise; float gWet; float gRough; vec2 gN;
+      uniform sampler2D uNoise; ${ROAD_GLSL} float gWet; float gRough; vec2 gN;
       float aaBox(float d){ return clamp(.5-d/max(fwidth(d),1e-4),0.,1.); }
       float lineAt(float v,float c,float w){ return aaBox(abs(v-c)-w); }
+      float roadOff(vec2 p){ float a,b; return road(p,a,b).x; }
       float dash(float v,float per,float on){ return aaBox(abs(fract(v/per)-.5)*per-on*.5); }`,
     color: /* glsl */ `
       {
-        vec3 p=vWP; float d=p.z-shoreZ(p.x);
+        vec3 p=vWP; float ds=p.z-shoreZ(p.x), d=coastD(p.xz);
         vec3 Nw=normalize(cross(dFdx(p),dFdy(p))); if(Nw.y<0.)Nw=-Nw;
         float dist=length(cameraPosition-p);
         vec4 n1=texture2D(uNoise,p.xz*.31), n2=texture2D(uNoise,p.xz*.037), n3=texture2D(uNoise,p.xz*.0041);
         gN=(n1.rg-.5)*exp(-dist*.02)+(n2.rg-.5)*.6;
         gWet=0.; gRough=.95; vec3 col;
-        float flat_=smoothstep(.3,.02,abs(p.y-4.))*step(0.,d)*step(-575.,p.x);
+        float flat_=smoothstep(.3,.02,abs(p.y-4.))*step(0.,d)*inTown(p.x)*smoothstep(60.,56.,ds); float port=inTown(p.x)*step(abs(d-ds),.5);
         // 自然地形: 草・岩
         float rock=smoothstep(.86,.7,Nw.y+(n2.b-.4)*.25);
-        vec3 grass=mix(vec3(.036,.042,.017),vec3(.125,.094,.04),smoothstep(.25,.75,n3.a*.6+n2.a*.5));
+        vec3 grass=mix(vec3(.026,.046,.015),vec3(.088,.102,.034),smoothstep(.25,.75,n3.a*.6+n2.a*.5));
         grass*=.55+.9*n1.b;
         vec3 rk=mix(vec3(.045,.038,.034),vec3(.15,.125,.105),n2.b)*(.5+n1.b);
         rk*=.7+.5*smoothstep(.3,.6,texture2D(uNoise,vec2(p.y*.06,(p.x+p.z)*.008)).a);
         col=mix(grass,rk,rock);
-        // 遠景の街は低層住宅と緑のモザイク
-        float far_=smoothstep(900.,1700.,d)*smoothstep(120.,20.,p.y);
-        col=mix(col,vec3(.06,.06,.062)*(.5+n2.b),far_*.6);
+        // 山は濃い亜熱帯の森、平地はサトウキビ畑と牧草地のモザイク
+        vec3 wood=mix(vec3(.012,.026,.010),vec3(.040,.066,.022),smoothstep(.2,.7,n2.b*.7+n1.b*.4))*(.7+.6*n3.a);
+        col=mix(col,wood,smoothstep(34.,85.,p.y+(n3.a-.5)*50.+(n2.a-.5)*24.)*(1.-rock*.75));
+        { vec2 q=mat2(.94,.34,-.34,.94)*p.xz/vec2(150.,92.); vec2 c=floor(q), f=abs(fract(q)-.5); float k=h21(c);
+          vec3 field=k<.45?vec3(.070,.105,.030):k<.7?vec3(.105,.120,.045):k<.86?vec3(.135,.066,.036):vec3(.045,.075,.026);
+          field*=.75+.5*n1.b; field*=.8+.2*sin((k>.5?q.x*150.:q.y*92.)*2.4)*exp(-dist*.012);
+          field=mix(field,vec3(.030,.045,.018),smoothstep(.462,.486,max(f.x,f.y)));
+          col=mix(col,field,smoothstep(220.,420.,d+(n3.a-.5)*200.)*smoothstep(52.,30.,p.y+(n3.a-.5)*40.)*step(.3,h21(floor(c/3.)+5.))*(1.-rock)); }
+        // 宅地: 砂利と庭の草
+        float dens=texture2D(uCoast,((p.xz-vec2(${SDF.x0}.,${SDF.z0}.))/${SDF.s}.+.5)/vec2(${SDF.w}.,${SDF.h}.)).g; float yard=smoothstep(.12,.6,dens+(n2.a-.5)*.3);
+        col=mix(col,mix(grass,vec3(.17,.155,.135)*(.7+.5*n1.b),smoothstep(.38,.6,n2.a*.6+n3.a*.45+(dens-1.)*.16)),yard);
         // 砂浜
         if(d<0.){
-          float edge=-48.+3.*sin(p.x*.02+n3.r*9.);
-          float swash=sin(uTime*.42+p.x*.013+n3.b*3.)*2.6;
+          float edge=-48.+3.*sin((p.x+p.z)*.02+n3.r*9.);
+          float swash=sin(uTime*.42+(p.x+p.z)*.013+n3.b*3.)*2.6;
           gWet=smoothstep(edge+13.,edge+3.+swash,d);
-          vec3 sand=mix(vec3(.34,.28,.21),vec3(.46,.39,.30),n2.a)*(.8+.3*n1.b); gN*=.3;
+          vec3 sand=mix(vec3(.50,.45,.37),vec3(.62,.57,.48),n2.a)*(.8+.3*n1.b); gN*=.3;
           col=mix(sand,sand*.36,gWet);
-          col=mix(col,vec3(.17,.17,.17)*(.7+.5*n1.a)*(1.-.25*lineAt(fract(p.x/3.)*3.,0.05,.04)),smoothstep(-5.4,-4.9,d));
-          col=mix(col,mix(rk,vec3(.02),.3),step(p.x,-520.)*smoothstep(-40.,-5.,d));
+          col=mix(col,vec3(.17,.17,.17)*(.7+.5*n1.a)*(1.-.25*lineAt(fract(p.x/3.)*3.,0.05,.04)),smoothstep(-5.4,-4.9,d)*port);
+          col=mix(col,grass,smoothstep(-16.,-3.,d+(n2.a-.5)*16.)*(1.-port));
           gWet*=.9; gRough=mix(.95,.5,gWet);
         }
-        if(flat_>.01&&d>0.){
+        // 実際の道路網
+        if(d>0.&&(inTown(p.x)<.5||ds>=42.)){
+          float hw,ty; vec4 rd=road(p.xz,hw,ty); float fw=max(fwidth(rd.x),1e-3), on=clamp(.5-rd.x/min(fw,2.),0.,1.);
+          if(rd.x<2.9){
+            float big=step(ty,2.5)*step(.5,dens+step(ty,1.5)*.2), walk=big*(1.-on)*clamp(.5-(rd.x-2.)/fw,0.,1.);
+            vec3 as=vec3(.052,.053,.056)*(.7+.6*n1.b)*(.8+.4*n2.a)*(ty>2.5?1.35:1.); float m=0.;
+            float clear=step(.6,rd.y); // 交差点の中では線を引かない
+            if(ty<2.5) m=lineAt(rd.z,0.,.08)*(ty<.5?1.:dash(rd.w,10.,5.))*clear;
+            if(ty<2.5) m=max(m,lineAt(rd.x,-.45,.07)*clear);
+            if(ty<3.5&&ty>2.5) m=lineAt(rd.x,-.3,.06)*clear*step(.8,dens);
+            as=mix(as,vec3(.5,.5,.47)*(.6+.5*n1.b),m*.75*smoothstep(.15,.45,n1.a+n2.a*.4)*exp(-dist*.004));
+            if(ty>4.5) as=ty>5.5?vec3(.20,.185,.16)*(.75+.5*n1.b):mix(vec3(.17,.105,.065)*(.7+.6*n1.b),grass,smoothstep(.35,.1,rd.z)*.7); // 農道は轍の間に草
+            vec2 q=p.xz/vec2(.6); vec2 f=abs(fract(q)-.5); float jo=smoothstep(.46,.5,max(f.x,f.y))*exp(-dist*.06);
+            vec3 pv=vec3(.17,.163,.155)*(.75+.5*n1.b)*(1.-.4*jo); pv=mix(vec3(.30),pv,min(1.,smoothstep(.0,.16,rd.x)+step(40.,dist))); // 縁石
+            col=mix(col,pv,walk); col=mix(col,as,on);
+            float wet=on*step(ty,4.5)*smoothstep(.9,.2,abs(p.y-4.)); gWet=max(gWet,wet*(.2+.5*smoothstep(.5,.66,n2.a*.55+n3.a*.5)));
+            gRough=mix(gRough,.8,on); gN*=1.-.6*max(on,walk);
+          }
+        }
+        if(flat_>.01&&d>0.&&(d<42.||roadOff(p.xz)>0.)){ d=ds;
           float isRoad=0.; vec3 a=vec3(.046,.047,.050)*(.65+.7*n1.b)*(.8+.4*n2.a); float mk=0.;
           float curb=0.;
           if(d>13.5&&d<42.){ // 海岸道路
@@ -49,16 +88,6 @@ function groundMaterial() {
             mk=max(lineAt(d,14.8,.09),max(lineAt(d,26.6,.07),lineAt(d,27.1,.07)));
             mk=max(mk,lineAt(d,39.6,.09));
             mk=max(mk,max(lineAt(d,18.8,.07),max(lineAt(d,22.7,.07),max(lineAt(d,31.2,.07),lineAt(d,35.3,.07))))*dash(p.x,12.,5.));
-          } else if(d>=42.){
-            float cx=abs(mod(p.x+${PX / 2}.,${PX}.)-${PX / 2}.); // 縦道路中心からの距離
-            float cd=abs(mod(d-${ROW0}.+${PZ / 2}.,${PZ}.)-${PZ / 2}.);
-            isRoad=max(aaBox(cx-${ST}.),aaBox(cd-${ST}.)*step(60.,d)); // トラム高架下は石畳
-            float ix=step(cx,${ST}.5),id=step(cd,${ST}.5);
-            mk=max(lineAt(cx,.0,.07)*dash(d,8.,4.)*(1.-id)*step(60.,d), lineAt(cd,.0,.07)*dash(p.x,8.,4.)*(1.-ix)*step(60.,d));
-            // 横断歩道
-            mk=max(mk,step(cx,7.6)*aaBox(abs(cd-11.8)-1.7)*dash(p.x,1.,.5)*step(62.,d));
-            mk=max(mk,step(cd,7.6)*aaBox(abs(cx-11.8)-1.7)*dash(d,1.,.5)*step(62.,d)); mk*=max(step(cx,9.),step(60.,d));
-            if(d<60.&&d>44.5&&d<57.5) mk*=0.;
           }
           vec3 pave; { // 歩道の石張り
             vec2 q=p.xz/vec2(1.2,.6); vec2 qw=fwidth(q); q.x+=.5*step(.5,fract(q.y*.5)); vec2 f=abs(fract(q)-.5);
@@ -85,50 +114,98 @@ function groundMaterial() {
   })
 }
 
-export function makeTerrain() {
+/** 島全体。海岸と focus（視点）のまわりだけ細かい四分木の格子にし、市街は海岸線に沿った格子を重ねる */
+export function makeTerrain(focus: { x: number; z: number }[]) {
   const g = new THREE.Group()
   const mat = groundMaterial()
-  // 海岸線に沿った格子
-  const xs: number[] = []
-  for (let x = -9000; x < 9000;) { xs.push(x); const a = Math.abs(x); x += a < 1400 ? 14 : a < 3500 ? 45 : 90 }
-  const ds = [-900, -400, -260, -180, -130, -100, -80, -65, -55, -48, -40, -30, -20, -12, -7, -5, -4, -3, -2, -1, 0, 4, 10, 25, 45, 60, 90, 140, 200, 300, 420, 560, 720, 900, 1100, 1300, 1500]
-  for (let d = 1600; d < 8200; d += d < 4400 ? 60 : 130) ds.push(d)
-  const pos: number[] = [], idx: number[] = []
-  for (const d of ds) for (const x of xs) {
-    const z = d + shore(x)
-    let y = height(x, z)
-    // 丘の高解像度パッチの下に沈める
-    if (x > -1325 && x < -475 && z > -300 && z < 385) y -= 7
-    pos.push(x, y, z)
+  const U0 = 12.5, ROOT = 128, T = 2 // 最小の辺長、根の大きさ（最小格子の個数）、描画単位（根の個数）
+  const X0 = SDF.x0, Z0 = SDF.z0, nx = Math.floor((SDF.w * SDF.s) / (ROOT * U0)), nz = Math.floor((SDF.h * SDF.s) / (ROOT * U0)), W = nx * ROOT + 1
+  const leaves: number[][][] = [], verts = new Map<number, number>(), pos: number[] = []
+  const vert = (i: number, j: number) => {
+    const k = j * W + i
+    let v = verts.get(k)
+    if (v === undefined) {
+      const x = X0 + i * U0, z = Z0 + j * U0, ds = z - shore(x)
+      // 市街の格子の下に沈める
+      const sink = x > TOWN.x0 + 110 && x < TOWN.x1 - 110 && ds > -190 && ds < TOWN.depth - 40
+      v = pos.length / 3
+      verts.set(k, v)
+      pos.push(x, height(x, z) - (sink ? 7 : 0), z)
+    }
+    return v
   }
-  const W = xs.length
-  for (let j = 0; j < ds.length - 1; j++) for (let i = 0; i < W - 1; i++) {
-    const a = j * W + i
-    idx.push(a, a + W, a + 1, a + 1, a + W, a + W + 1)
+  const split = (i: number, j: number, n: number, out: number[][]) => {
+    const c = n * U0, x = X0 + (i + n / 2) * U0, z = Z0 + (j + n / 2) * U0, d = coast(x, z), r = c * 0.75
+    if (d < -320 - r) return
+    let f = 1e9
+    for (const v of focus) f = Math.min(f, Math.hypot(v.x - x, v.z - z) - r)
+    let want = d > 250 + r && height(x, z) < 12 ? 100 : 50
+    if (Math.abs(d + 25) < 45 + r) want = f < 3500 ? U0 : 25
+    if (x > -3200 && x < 2300 && z < 2800 && d > -60) want = Math.min(want, 25)
+    if (f < 800) want = U0
+    else if (f < 2200) want = Math.min(want, 25)
+    if (c > want) {
+      const h = n / 2
+      split(i, j, h, out); split(i + h, j, h, out); split(i, j + h, h, out); split(i + h, j + h, h, out)
+      return
+    }
+    vert(i, j); vert(i + n, j); vert(i, j + n); vert(i + n, j + n)
+    out.push([i, j, n])
   }
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-  geo.setIndex(idx)
-  geo.computeVertexNormals()
-  const base = new THREE.Mesh(geo, mat)
-  base.receiveShadow = true
-  g.add(base)
+  for (let b = 0; b < nz; b += T) for (let a = 0; a < nx; a += T) {
+    const out: number[][] = []
+    for (let q = 0; q < T * T; q++) {
+      const i = a + (q % T), j = b + Math.floor(q / T)
+      if (i < nx && j < nz) split(i * ROOT, j * ROOT, ROOT, out)
+    }
+    if (out.length) leaves.push(out)
+  }
+  // 隣が細かい辺には、その頂点を挟んで扇形に張る（隙間を作らない）
+  const tiles = leaves.map((l) => {
+    const idx: number[] = []
+    for (const [i, j, n] of l as [number, number, number][]) {
+      const ring: number[] = []
+      const edge = (a: number, b: number, di: number, dj: number) => { for (let k = 0; k < n; k++) { const v = verts.get((b + dj * k) * W + a + di * k); if (v !== undefined) ring.push(v) } }
+      edge(i, j, 0, 1); edge(i, j + n, 1, 0); edge(i + n, j + n, 0, -1); edge(i + n, j, -1, 0)
+      if (ring.length === 4) idx.push(ring[0]!, ring[1]!, ring[3]!, ring[3]!, ring[1]!, ring[2]!)
+      else { const c = vert(i + n / 2, j + n / 2); ring.forEach((v, k) => idx.push(c, v, ring[(k + 1) % ring.length]!)) }
+    }
+    return idx
+  })
+  const all = new THREE.BufferGeometry()
+  all.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  all.setIndex(tiles.flat())
+  all.computeVertexNormals()
+  for (const idx of tiles) {
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', all.attributes.position!)
+    geo.setAttribute('normal', all.attributes.normal!)
+    geo.setIndex(idx)
+    const box = new THREE.Box3(), v = new THREE.Vector3()
+    for (const i of idx) box.expandByPoint(v.fromArray(pos, i * 3))
+    geo.boundingBox = box
+    geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere())
+    const m = new THREE.Mesh(geo, mat)
+    m.receiveShadow = true
+    g.add(m)
+  }
 
-  const hg = new THREE.PlaneGeometry(880, 720, 340, 280).rotateX(-Math.PI / 2).translate(-900, 0, 42)
-  const hp = hg.attributes.position as THREE.BufferAttribute
-  for (let i = 0; i < hp.count; i++) {
-    const x = hp.getX(i), z = hp.getZ(i)
-    const e = Math.max(Math.abs(x + 900) - 432, Math.abs(z - 42) - 352)
-    hp.setY(i, height(x, z) - (e > 0 ? 8 : 0))
-  }
-  hg.computeVertexNormals()
-  const hill = new THREE.Mesh(hg, mat)
-  hill.receiveShadow = true
-  g.add(hill)
+  // 市街: 海岸線に沿った格子
+  const ds = [-260, -180, -130, -100, -80, -65, -55, -48, -40, -30, -20, -12, -7, -5, -4, -3, -2, -1, 0, 4, 10, 25, 45, 60, TOWN.depth]
+  const tp: number[] = [], ti: number[] = [], N = Math.ceil((TOWN.x1 - TOWN.x0) / 14) + 1
+  for (const d of ds) for (let i = 0; i < N; i++) { const x = TOWN.x0 + ((TOWN.x1 - TOWN.x0) * i) / (N - 1), z = d + shore(x); tp.push(x, height(x, z), z) }
+  for (let j = 0; j < ds.length - 1; j++) for (let i = 0; i < N - 1; i++) { const a = j * N + i; ti.push(a, a + N, a + 1, a + 1, a + N, a + N + 1) }
+  const tg = new THREE.BufferGeometry()
+  tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3))
+  tg.setIndex(ti)
+  tg.computeVertexNormals()
+  const town = new THREE.Mesh(tg, mat)
+  town.receiveShadow = true
+  g.add(town)
   return g
 }
 
-/** 岬の草むら（風に揺れるインスタンス草） */
+/** 展望台の草むら（風に揺れるインスタンス草） */
 export function makeGrass(cx: number, cz: number, count = 90000, R = 95) {
   const blade = new THREE.BufferGeometry()
   const v: number[] = [], n: number[] = []
@@ -196,7 +273,7 @@ export function makeWater() {
       ${NOISE_GLSL}${ATMOS_GLSL}${REFL_GLSL}${SHORE_GLSL}
       vec2 wv(vec2 p,float s,vec2 v){ return texture2D(uNoise,p*s+v*uTime).rg-.5; }
       void main(){
-        vec3 V=cameraPosition-vWP; float L=length(V); V/=L; vec2 p=vWP.xz; float d=vWP.z-shoreZ(vWP.x);
+        vec3 V=cameraPosition-vWP; float L=length(V); V/=L; vec2 p=vWP.xz; float d=coastD(vWP.xz);
         // 複数スケールのさざ波。遠方ほど細かい波は均す
         vec2 n=wv(p,.055,vec2(.012,.02))*.75*exp(-L*.004)+wv(p.yx,.019,vec2(-.006,.009))*.9*exp(-L*.0011)
               +wv(p*vec2(.6,1.),.0052,vec2(.0016,.003))*.8+wv(p*vec2(.4,1.),.0011,vec2(.0006,.0005))*.5;
@@ -206,7 +283,7 @@ export function makeWater() {
         float off=texture2D(uNoise,p*.0035).a*26.+texture2D(uNoise,p*.03).b*4.;
         float ph=(d+off)*.115-uTime*.42; float near_=smoothstep(-230.,-60.,d)*smoothstep(-20.,-45.,d);
         float w=sin(ph); float crest=smoothstep(.55,1.,w);
-        n.y-=cos(ph)*near_*.42;
+        if(near_>0.) n-=normalize(vec2(coastD(p+vec2(4.,0.))-coastD(p-vec2(4.,0.)),coastD(p+vec2(0.,4.))-coastD(p-vec2(0.,4.)))+1e-4)*cos(ph)*near_*.42;
         vec3 N=normalize(vec3(-n.x*.42,1.,-n.y*.42));
         float nv=max(dot(N,V),.0); float fr=.02+.98*pow(1.-nv,5.);
         fr=mix(fr,min(fr,.72),smoothstep(100.,1500.,L));
@@ -216,6 +293,10 @@ export function makeWater() {
         vec3 amb=mix(uMid,uHorizon,.5);
         float sh=smoothstep(-260.,-48.,d);
         vec3 deep=uSea*amb*1.3+amb*vec3(.05,.10,.095)*sh+uSunCol*vec3(.015,.03,.03)*(.3+n.y);
+        // 礁池: 浅い砂地は明るい青緑、サンゴの群落は暗く、礁縁の先で急に深くなる
+        float rn=texture2D(uNoise,p*.00042).a, reef=-520.-620.*rn, lag=smoothstep(reef-160.,reef+120.,d);
+        float coral=smoothstep(.5,.68,texture2D(uNoise,p*.0045).a*.6+texture2D(uNoise,p*.021).b*.45)*smoothstep(-70.,-190.,d);
+        deep+=amb*mix(vec3(.02,.27,.29),vec3(.015,.11,.12),coral)*lag+uSunCol*vec3(.004,.030,.028)*lag*(1.-.6*coral);
         vec3 col=mix(deep,ref,fr);
         // 太陽のきらめき
         vec3 H=normalize(V+uSunDir); float sp=pow(max(dot(N,H),0.),420.)*22.+pow(max(dot(N,H),0.),60.)*.5;
@@ -223,9 +304,11 @@ export function makeWater() {
         // 泡
         float fn=texture2D(uNoise,p*.09+vec2(0.,uTime*.01)).b, fn2=texture2D(uNoise,p*.021).b;
         float foam=crest*near_*smoothstep(.42,.72,fn+fn2*.45)*smoothstep(.3,.6,texture2D(uNoise,p*vec2(.004,.001)).a+.12);
-        float edge=-48.+3.*sin(p.x*.02); float sw=sin(uTime*.42+p.x*.013)*2.6;
+        float edge=-48.+3.*sin((p.x+p.y)*.02); float sw=sin(uTime*.42+(p.x+p.y)*.013)*2.6;
         foam+=smoothstep(5.,0.,abs(d-(edge+sw-2.)))*smoothstep(.36,.62,fn+fn2*.3)*.9;
         foam+=smoothstep(.0,.5,w*.5)*near_*smoothstep(.62,.85,fn+fn2*.3)*.35;
+        // 礁縁で砕ける波
+        foam+=smoothstep(70.,0.,abs(d-reef+30.*sin(uTime*.2+p.x*.004)))*smoothstep(.5,.78,fn2+fn*.3)*.8;
         // 沖の白波
         foam+=smoothstep(.80,.95,texture2D(uNoise,p*vec2(.004,.012)+uTime*vec2(.0008,.003)).b+.12*fn)*.3*smoothstep(-150.,-600.,d);
         col=mix(col,amb*.85+uSunCol*.16,clamp(foam,0.,.9));
@@ -233,7 +316,7 @@ export function makeWater() {
         gl_FragColor=vec4(col,1.);
       }`,
   })
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(160000, 90000, 1, 1).rotateX(-Math.PI / 2).translate(0, 0, -41000), mat)
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(200000, 200000, 1, 1).rotateX(-Math.PI / 2), mat)
   m.frustumCulled = false
   return m
 }

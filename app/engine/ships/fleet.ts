@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U, type GlowField } from '../atmosphere'
-import { rng } from '../world'
+import { PIER, rng } from '../world'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
 
 /** マーキング 1 個。box は船体座標（側面投影）の枠 [x0, y0, x1, y1]。文字は枠に収まる大きさへ自動で合わせる */
@@ -125,7 +125,7 @@ export function ship003() {
   s.whiteMat = s.hullMat({ ...skin, panel: 12 })
   // 船首の楔形フレームと縦長の発光門
   const jaw = new Loft([[-452, 74, 40, 168, 0, 110, 4], [-442, 100, 54, 184, 0, 110, 4], [-404, 124, 58, 184, 0, 110, 4], [-380, 130, 52, 170, 0, 110, 3.6]])
-  s.loftDark(jaw, 30, 72)
+  s.hull(jaw, { ...skin, plates: 0, windows: false }, { segU: 30, segV: 72 })
   const gate = (z: number, w: number, h: number, c: number, p: number, y: number) => {
     const sh = new THREE.Shape(), r = w / 2
     sh.absarc(0, h / 2 - r, r, 0, Math.PI); sh.absarc(0, -h / 2 + r, r, Math.PI, Math.PI * 2)
@@ -140,8 +140,8 @@ export function ship003() {
     s.halo([-424, 55, z * 62], 0x7898ff, 240, 0.25)
     // カナード
     const can = new Loft([[z * 40, 150, 12, 12, -400, 132, 2.2], [z * 110, 120, 8, 8, -420, 126, 2], [z * 230, 60, 4, 4, -470, 112, 2], [z * 330, 3, 1, 1, -520, 100, 2]].sort((a, b) => a[0]! - b[0]!) as Station[], 'z')
-    s.loftDark(can, 60, 40)
-    s.scatter(can, 0.1, 0.8, 0, 1, 90, 2, 6)
+    s.hull(can, { ...skin, plates: 0, windows: false }, { segU: 90, segV: 56 })
+    s.discard(() => s.scatter(can, 0.1, 0.8, 0, 1, 90, 2, 6))
     for (let i = 0; i < 3; i++) s.engine([-346 - i * 12, 118 - i * 3, z * (102 + i * 27)], 11, [1, 0, 0], 0xa8c0ff, { power: 6, depth: 34, skin })
     // 長い垂下翼
     const wing = new Loft([
@@ -396,12 +396,13 @@ export class Fleet {
       this.group.add(s.group)
     }
     // 連絡船は移動する都市。拡大率は各船のコンストラクタ、y は接地脚が海面に届く高さ（脚の下端 × 拡大率）
-    add(ship057(), 160, 276, -1000, 0.12)
-    add(ship003(), -3700, 279, -6500, 0)
-    add(shipC1(), -4130, 48, -11274, 2.826) // 船尾は (1000, -9600)
-    add(ship03(), 4644, 30, -7024, 1) // 船尾は (2700, -4000)
-    add(shipM7(), -8600, 44, -4200, 0.15)
-    add(shipRelay(), -1000, 0, -16500, 0.08)
+    // LN-057 は離島ターミナルを船体の下に収め、全ての脚が岸壁・桟橋・浜を避けて海に立つ位置と向き
+    add(ship057(), PIER.x + 20, 276, PIER.padZ - 40, -0.25)
+    add(ship003(), 4020, 279, -6500, Math.PI)
+    add(shipC1(), 4450, 48, -11274, Math.PI - 2.826)
+    add(ship03(), -4324, 30, -7024, Math.PI - 1)
+    add(shipM7(), 11500, 44, -5600, Math.PI - 0.15) // 竹富島の南西沖
+    add(shipRelay(), 1320, 0, -16500, Math.PI - 0.08)
     const files = ['LN-057', 'LN-003', 'C1', 'T-03', 'M-7', 'relay-port']
     this.catalog = this.ships.map((ship, i) => ({ file: files[i]!, name: ship.name, ship }))
     this.group.add(Fleet.traffic())
@@ -437,6 +438,7 @@ export class Fleet {
   /** 船の間を流れる小さな航空灯（比較対象になる微小な光） */
   static traffic() {
     const pos: number[] = [], dir: number[] = [], dat: number[] = [], r = rng(404)
+    // 各航路は [始点 x, y, z, 変位 x, y, z]。x は PIER.x を軸に左右反転して使う
     const lanes: [number, number, number, number, number, number][] = [
       [-2500, 420, -700, 5200, 60, -300], [2600, 700, -900, -6200, 500, -1600], [-600, 900, -1500, -2600, 500, -5200], [900, 300, -400, 1900, 700, -4200],
       [-1500, 500, -1200, -7200, 700, -2800], [1500, 1500, -3300, -6000, 300, -4200], [-6500, 1900, -5200, 7800, -600, -3600], [300, 200, -1200, 300, 900, -8800],
@@ -444,7 +446,7 @@ export class Fleet {
       [-560, 1300, -16290, 0, 21000, 0], [-220, 22300, -16290, 0, -21000, 0],
     ]
     for (const l of lanes) for (let i = 0; i < 80; i++) {
-      pos.push(l[0] + (r() - 0.5) * 120, l[1] + (r() - 0.5) * 90, l[2] + (r() - 0.5) * 120); dir.push(l[3], l[4], l[5]); dat.push(r(), 90 + r() * 60)
+      pos.push(320 - l[0] + (r() - 0.5) * 120, l[1] + (r() - 0.5) * 90, l[2] + (r() - 0.5) * 120); dir.push(-l[3], l[4], l[5]); dat.push(r(), 90 + r() * 60)
     }
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('dir', new THREE.Float32BufferAttribute(dir, 3)); g.setAttribute('dat', new THREE.Float32BufferAttribute(dat, 2))

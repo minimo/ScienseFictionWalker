@@ -142,6 +142,7 @@ export interface HullOpt {
   rough?: number; metal?: number
   dirt?: number
   plates?: number
+  windows?: boolean // false で外板の小窓をなくす
 }
 
 const SHADOW_GLSL = /* glsl */ `
@@ -236,12 +237,12 @@ export class Ship {
         ...this.su, uCA: { value: A }, uCB: { value: B }, uTrim: { value: new THREE.Color(o.trim ?? 0xffa050) },
         uPanel: { value: o.panel ?? 22 }, uDecal: { value: o.decal ?? blank() }, uDR: { value: new THREE.Vector4(...(o.decalRect ?? [1e6, 0, 1, 1])) },
         uUnder: { value: new THREE.Color(o.under ?? 0xff9a50).multiplyScalar(o.underI ?? 0) },
-        uBand: { value: new THREE.Vector2(band[0], band[1]) }, uBandC: { value: new THREE.Color(band[2]) }, uDirt: { value: o.dirt ?? 1 },
+        uBand: { value: new THREE.Vector2(band[0], band[1]) }, uBandC: { value: new THREE.Color(band[2]) }, uDirt: { value: o.dirt ?? 1 }, uPorts: { value: o.windows === false ? 0 : 1 },
       },
       vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying vec3 vON; varying vec2 vPU; uniform mat4 uShip;',
       vert: VERT_OP + 'vHot=hot; vPU=uv; vON=normal;',
       fragPars: /* glsl */ `${SHADOW_GLSL}
-        varying float vHot; varying vec3 vON; varying vec2 vPU; uniform vec4 uCA[8]; uniform vec3 uCB[8]; uniform vec3 uTrim,uUnder,uBandC; uniform float uPanel,uDirt;
+        varying float vHot; varying vec3 vON; varying vec2 vPU; uniform vec4 uCA[8]; uniform vec3 uCB[8]; uniform vec3 uTrim,uUnder,uBandC; uniform float uPanel,uDirt,uPorts;
         uniform sampler2D uDecal,uNoise; uniform vec4 uDR; uniform vec2 uBand; vec3 hE; float hR; vec3 hT;
         // x=線, y=パネル毎の乱数
         vec2 panels(vec2 p,float seed){ float row=floor(p.y); p.x+=h11(row*7.3+seed)*9.; float s=1.; float c=floor(p.x/3.); if(h21(vec2(c,row)+seed)<.5) s=3.; else s=1.5;
@@ -288,7 +289,7 @@ export class Ship {
         vec2 wq=vPU*uS/vec2(3.6,.11); vec2 wc=floor(wq); float gz=step(.955,h21(floor(vec2(vPU.x/(uPanel*2.),vPU.y*1.)+.5)))*step(.6,h21(vec2(wc.y,floor(vPU.x/(uPanel*2.)+.5))));
         vec2 ww=fwidth(wq); float wm=smoothstep(.7,.35,abs(fract(wq.x)-.5)*2.)*smoothstep(.5,.2,abs(fract(wq.y)-.5)*2.);
         wm=mix(wm,.16,smoothstep(.3,1.,max(ww.x,ww.y)));
-        hE+=step(vHot,.01)*(1.-din)*gz*wm*step(h21(wc+3.),.6)*vec3(1.,.72,.42)*2.2*step(abs(Nn.y),.8);
+        hE+=uPorts*step(vHot,.01)*(1.-din)*gz*wm*step(h21(wc+3.),.6)*vec3(1.,.72,.42)*2.2*step(abs(Nn.y),.8);
         hE+=c*uUnder*smoothstep(.25,-.9,Nn.y); if(!gl_FrontFacing) hE*=.4;
       }`.replace('aaB(vOP.x,uBand)', '(step(uBand.x,vOP.x)*step(vOP.x,uBand.x+uBand.y))'),
       rough: 'roughnessFactor=clamp(hR+roughness-.36,.12,1.);',

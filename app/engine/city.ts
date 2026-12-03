@@ -2,10 +2,11 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch, type GlowField } from './atmosphere'
 import { cullers } from './lod'
-import { LAMP, PIER, PX, PZ, ROW0, ST, STREET_Y, TUNNEL_X, colliders, height, rng, shore, shoreSlope, smooth, vnoise } from './world'
+import { onStrip, roadGap, type Lamp } from './roads'
+import { addCollider, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
 
 // ---- ビルのファサード: 窓の奥に部屋を描くインテリアマッピング ----
-function facadeMaterial() {
+export function facadeMaterial() {
   return patch(new THREE.MeshStandardMaterial({ color: 0xffffff }), {
     key: 'facade', lamps: true,
     vertPars: `attribute vec4 aSeed; varying vec3 vL; varying vec3 vNL; varying vec3 vVL; varying vec4 vS; varying vec3 vDim;`,
@@ -24,7 +25,7 @@ function facadeMaterial() {
         vec3 vd=sx?vec3(vVL.z*sign(vNL.x),vVL.y,-vVL.x*sign(vNL.x)):vec3(-vVL.x*sign(vNL.z),vVL.y,-vVL.z*sign(vNL.z)); vd=normalize(vd); // z=奥行き方向(+が室内)
         float faceId=sx?(vNL.x>0.?1.:2.):(vNL.z>0.?3.:4.);
         fE=vec3(0.); fT=vec2(0.);
-        if(roof){ diffuseColor.rgb=vec3(.07)*(.6+.8*vn(vL.xz*.6)); fR=.95; fM=0.; }
+        if(roof){ diffuseColor.rgb=mix(vec3(.17,.165,.155),vec3(.30,.29,.27),h11(sd*37.))*(.6+.8*vn(vL.xz*.6)); fR=.95; fM=0.; }
         else{
           vec2 cs=vec2(3.2,3.5); vec4 r=vec4(.2,.8,.28,.84); vec3 wall=mix(vec3(.33,.30,.27),vec3(.16,.17,.19),h11(sd*91.)); float wR=.85,wM=0.;
           if(st<1.){ cs=vec2(2.8,3.3); r=vec4(.22,.78,.22,.82); }
@@ -85,8 +86,6 @@ function facadeMaterial() {
   })
 }
 
-interface B { x: number; y: number; z: number; w: number; h: number; d: number; ry: number; seed: number; style: number; shop: number; glow: number; kind: 0 | 1 | 2 }
-
 export const simpleMat = (color: number, rough = 0.8, metal = 0, key = 'simple') =>
   patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }), { key, lamps: true })
 export const glowMat = (color: THREE.ColorRepresentation, power: number) =>
@@ -108,7 +107,7 @@ function signTexture() {
   c.width = 1024; c.height = 1024
   const g = c.getContext('2d')!
   g.fillStyle = '#000'; g.fillRect(0, 0, 1024, 1024)
-  const words = ['星間連絡船', 'FERRY 057', '珈琲 湾岸', 'ORBITAL', '第三埠頭', '麺処 彗星', 'LUNA LINE', '旅券交換']
+  const words = ['星間連絡船', 'FERRY 057', '珈琲 八重山', 'ORBITAL', '離島航路', '八重山そば', 'LUNA LINE', '旅券交換']
   const cols = ['#ffb066', '#8fd0ff', '#ff8d6b', '#ffe2b0', '#9fe8e0', '#ff7a5c', '#b9c8ff', '#ffc98a']
   words.forEach((w, i) => {
     const x = (i % 2) * 512, y = Math.floor(i / 2) * 128
@@ -118,7 +117,7 @@ function signTexture() {
     g.fillText(w, x + 256, y + 66, 450)
   })
   // 縦書きの袖看板
-  ;['宇宙港', '酒場銀河', '喫茶ルナ', '診療所', '鍼灸彗星', '質屋軌道', '旅館湾岸', '写真現像'].forEach((w, i) => {
+  ;['宇宙港', '酒場銀河', '喫茶ルナ', '診療所', '鍼灸彗星', '質屋軌道', '民宿石垣', '写真現像'].forEach((w, i) => {
     const x = i * 128
     g.fillStyle = i % 3 === 1 ? cols[i]! : '#0d0f14'; g.fillRect(x + 6, 518, 116, 500)
     g.strokeStyle = cols[i]!; g.lineWidth = 5; g.strokeRect(x + 10, 522, 108, 492)
@@ -132,117 +131,10 @@ function signTexture() {
   return t
 }
 
-export function makeCity(glow: GlowField) {
-  const g = new THREE.Group()
-  const r = rng(2026)
-  const list: B[] = []
-  const slabs: THREE.Matrix4[] = [], ledge: THREE.Matrix4[] = [], equip: THREE.Matrix4[] = [], mast: THREE.Matrix4[] = []
-  const signs: { m: THREE.Matrix4; k: number }[] = [], awn: THREE.Matrix4[] = []
-  const clusters = [[230, 330, 260, 1], [1750, 520, 420, 1.1], [3300, 700, 600, 1.2], [-250, 900, 300, 0.6]] as const
-
-  for (let i = -18; i < 56; i++) for (let j = 0; j < 34; j++) {
-    const bx = i * PX + PX / 2, bd = ROW0 + j * PZ + PZ / 2
-    const bz = shore(bx) + bd
-    if (height(bx, bz) > STREET_Y + 0.5 || height(bx - 45, bz - 35) > STREET_Y + 0.5 || height(bx - 45, bz + 35) > STREET_Y + 0.5) continue
-    const walk = bx > -560 && bx < 620 && j < 6
-    const ry = -Math.atan(shoreSlope(bx))
-    if (bd < 900) slabs.push(M4(bx, STREET_Y - 0.1, bz, PX - 2 * ST, 0.5, PZ - 2 * ST, ry))
-    let dens = 0
-    for (const [cx, cd, cr, k] of clusters) dens = Math.max(dens, k * Math.exp(-(((bx - cx) ** 2 + (bd - cd) ** 2) / (cr * cr))))
-    // 公園・広場
-    if (walk && (i === 1 && j === 0)) continue
-    const nx = dens > 0.45 ? 2 : 3, nz = 2
-    const cw = (PX - 2 * ST - 9) / nx, cd = (PZ - 2 * ST - 9) / nz
-    for (let a = 0; a < nx; a++) for (let b = 0; b < nz; b++) {
-      if (!walk && r() < 0.12 + bd * 0.00012) continue
-      const lx = (a - (nx - 1) / 2) * cw, lz = (b - (nz - 1) / 2) * cd
-      const x = bx + lx * Math.cos(ry) + lz * Math.sin(ry), z = bz - lx * Math.sin(ry) + lz * Math.cos(ry)
-      const w = cw - 1.2 - r() * 3, d = cd - 1.2 - r() * 3
-      const v = r()
-      const front = j === 0 ? 0.55 : 1
-      let h = (9 + v * 20 + 24 * vnoise(bx * 0.004, bd * 0.004) * r()) * front + dens * (30 + 150 * r() * r() * front + (r() < 0.16 ? 130 * front : 0))
-      if (bd > 1100) h *= 0.75
-      const tall = h > 70
-      const style = tall ? [0.3, 0.7, 0.5, 0.3, 0.9][Math.floor(r() * 5)]! : [0.1, 0.5, 0.9, 0.1, 0.7][Math.floor(r() * 5)]!
-      const seed = r(), y0 = STREET_Y
-      const gl = tall && r() < 0.3 ? (r() < 0.75 ? 0.9 : 0.6) : 0
-      const push = (o: Partial<B>) => list.push({ x, y: y0, z, w, h, d, ry, seed, style, shop: 0, glow: 0, kind: 0, ...o })
-      if (tall) {
-        const ph = 12 + r() * 10
-        push({ h: ph, shop: 1 })
-        const k = r()
-        const tw = w * (0.62 + r() * 0.2), td = d * (0.65 + r() * 0.2)
-        if (k < 0.2) push({ y: y0 + ph - 1, h: h - ph, w: Math.min(tw, td), d: Math.min(tw, td), kind: 2, glow: 0 })
-        else if (k < 0.5) push({ y: y0 + ph - 1, h: h - ph, w: tw, d: td, kind: 1, glow: gl })
-        else {
-          const h1 = (h - ph) * (0.6 + r() * 0.25)
-          push({ y: y0 + ph - 1, h: h1, w: tw, d: td, glow: gl })
-          push({ y: y0 + ph - 2 + h1, h: h - ph - h1 + 2, w: tw * 0.72, d: td * 0.8, glow: gl, seed: seed * 0.7 })
-          if (r() < 0.5) mast.push(M4(x, y0 + h + 8, z, 0.5, 26 + r() * 20, 0.5))
-        }
-        glow.add(x, y0 + h + (k < 0.5 && k >= 0.2 ? 1 : 4), z, 0xff3018, 11, 2.4, 1.6 + r())
-      } else {
-        push({ shop: 1 })
-        if (r() < 0.45 && h > 14) push({ y: y0 + h - 1, h: 3 + r() * 7, w: w * 0.6, d: d * 0.55, seed: seed * 0.4 })
-      }
-      if (walk) {
-        if (Math.abs(ry) < 0.2) colliders.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 })
-        const top = tall ? STREET_Y + 12 : y0 + h
-        // 軒・庇・パラペット
-        if (!tall) ledge.push(M4(x, top + 0.2, z, w + 0.7, 0.55, d + 0.7, ry))
-        ledge.push(M4(x, y0 + 4.85, z, w + 0.5, 0.35, d + 0.5, ry))
-        const sz = b === 0 ? -1 : 1
-        for (let q = 0; q < 3; q++) if (r() < 0.55) awn.push(M4(x + (q - 1) * w * 0.31, y0 + 3.75, z + sz * (d / 2 + 0.7), w * 0.26, 0.12, 1.5, 0, sz * 0.16))
-        if (!tall && style < 0.2) for (let f = 2; f * 3.3 + 2 < h; f++) for (let q = -1; q <= 1; q++) ledge.push(M4(x + q * w * 0.3, y0 + f * 3.3, z + sz * (d / 2 + 0.55), w * 0.22, 0.18, 1.2, ry), M4(x + q * w * 0.3, y0 + f * 3.3 + 0.55, z + sz * (d / 2 + 1.1), w * 0.22, 0.95, 0.06, ry))
-        // 街路へ突き出す袖看板（x 側・d 側とも）
-        const ex = a === 0 ? -1 : a === nx - 1 ? 1 : 0
-        for (let q = 0; q < 3; q++) {
-          if (r() < 0.45) continue
-          const by = y0 + 7.6 + r() * 5, k = 8 + Math.floor(r() * 8)
-          if (by + 2.6 > top) continue
-          const bx2 = x + (q - 1) * w * 0.36, bz2 = z + (q - 1) * d * 0.36
-          const m = ex && r() < 0.65 ? M4(x + ex * (w / 2 + 0.85), by, bz2, 1.25, 4.6, 1, 0) : M4(bx2, by, z + sz * (d / 2 + 0.85), 1.25, 4.6, 1, Math.PI / 2)
-          signs.push({ m, k })
-        }
-        if (r() < 0.6) {
-          const s = r() < 0.5 ? -1 : 1
-          const sy = y0 + 7.5 + r() * 6
-          if (sy + 2 < top) signs.push({ m: M4(x + s * w * 0.36, sy, z + sz * (d / 2 + 0.35), 7, 1.75, 1, sz > 0 ? 0 : Math.PI), k: Math.floor(r() * 8) })
-        }
-      }
-      if (bd < 1000 && !tall) for (let q = 0; q < 3; q++) equip.push(M4(x + (r() - 0.5) * w * 0.7, y0 + h + 0.8, z + (r() - 0.5) * d * 0.7, 1.5 + r() * 3, 1.4 + r() * 2, 1.5 + r() * 3, ry))
-    }
-  }
-  // 丘の東斜面に張り付く家々
-  for (let i = 0; i < 420; i++) {
-    const x = -690 + r() * 190, z = 95 + r() * 300
-    const y = height(x, z)
-    if (y < 6 || y > 75 || z < 165) continue // 手前は丘への登り道として空ける
-    const s = 6 + r() * 6
-    list.push({ x, y: y - 4, z, w: s, d: s * (0.8 + r() * 0.5), h: 8 + r() * 7, ry: r() * 0.6, seed: r(), style: r() < 0.6 ? 0.1 : 0.9, shop: 0, glow: 0, kind: 0 })
-    colliders.push({ x0: x - s * 0.6, x1: x + s * 0.6, z0: z - s * 0.6, z1: z + s * 0.6 })
-  }
-
-  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
-  const slant = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
-  const sp = slant.attributes.position!
-  for (let i = 0; i < sp.count; i++) if (sp.getY(i) > 0.5) sp.setY(i, 0.86 + sp.getX(i) * 0.28)
-  const cyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 40).translate(0, 0.5, 0)
-  const fm = facadeMaterial()
-  ;[box, slant, cyl].forEach((geo, kind) => {
-    const l = list.filter(b => b.kind === kind)
-    geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(l.flatMap(b => [b.seed, b.style, b.shop, b.glow])), 4))
-    const im = instanced(geo, fm, l.map(b => M4(b.x, b.y, b.z, b.w, b.h, b.d, b.ry)), true)
-    g.add(im)
-  })
-  const unit = new THREE.BoxGeometry(1, 1, 1)
-  const conc = simpleMat(0x57534e, 0.9)
-  const sl = instanced(unit, paveMaterial(), slabs)
-  sl.receiveShadow = true
-  g.add(sl, instanced(unit, conc, ledge, true), instanced(unit, simpleMat(0x3a3c40, 0.6, 0.4), equip), instanced(unit, simpleMat(0x22252a, 0.5, 0.6), mast))
-  g.add(instanced(unit, simpleMat(0x4a2a20, 0.9), awn, true))
-  // 看板
-  const tex = signTexture()
+/** 看板。k < 8 は横長、8 以上は縦書きの袖看板 */
+export interface Sign { m: THREE.Matrix4; k: number }
+export function makeSigns(signs: Sign[], glow: GlowField) {
+  const g = new THREE.Group(), tex = signTexture()
   const sg = signs.map(({ m, k }) => {
     const p = new THREE.PlaneGeometry(1, 1)
     const uv = p.attributes.uv!
@@ -254,22 +146,60 @@ export function makeCity(glow: GlowField) {
     return mergeGeometries([p.translate(0, 0, 0.12), back]).applyMatrix4(m)
   })
   const frames = signs.filter(s => s.k >= 8).map(s => s.m.clone().multiply(M4(0, 0, 0, 1.06, 1.02, 0.22)))
-  g.add(instanced(unit, simpleMat(0x1a1c20, 0.6, 0.4), frames, true))
+  g.add(instanced(new THREE.BoxGeometry(1, 1, 1), simpleMat(0x1a1c20, 0.6, 0.4), frames, true))
   if (sg.length) g.add(new THREE.Mesh(mergeGeometries(sg), patch(new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.7, 1.7, 1.7) }), { key: 'sign' })))
-  // 遠い街の灯り
-  for (let i = 0; i < 5200; i++) {
-    const x = -1700 + Math.pow(r(), 0.8) * 7600, d = 70 + Math.pow(r(), 1.4) * 3600
-    const z = shore(x) + d, y = height(x, z)
-    if (x > -600 && x < 700 && d < 620 || y > 260) continue
-    if (vnoise(x * 0.004, z * 0.004) < 0.3) continue
-    const k = r()
-    glow.add(x, y + 5 + r() * 9, z, k < 0.66 ? 0xffa050 : k < 0.9 ? 0xffe0b8 : 0xa8d0ff, 3 + r() * 5, 0.5 + r() * 1.3)
+  return g
+}
+
+/** 寄棟屋根（底面 1×1、高さ 1） */
+export function hipGeometry() {
+  const q = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0).toNonIndexed()
+  q.computeVertexNormals()
+  return q
+}
+
+/** 赤瓦と漆喰の屋根 */
+export const tileMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), {
+  key: 'tile',
+  color: `{ vec3 n=normalize(cross(dFdx(vWP),dFdy(vWP))); vec2 t=normalize(vec2(-n.z,n.x)+1e-4); float u=dot(vWP.xz,t)/.28, fw=fwidth(u), v=vWP.y/.14;
+    float rib=smoothstep(.0,.35,abs(fract(u)-.5)); rib=mix(rib,.6,smoothstep(.3,.8,fw));
+    diffuseColor.rgb=mix(vec3(.46,.40,.35),vec3(.30,.085,.045)*(.75+.5*h21(floor(vec2(u,v)))*smoothstep(.8,.3,fw)+.1),.35+.65*rib)*(.8+.3*vn(vWP.xz*.6)); }`,
+})
+
+/** 亜熱帯の林。spots のまわりに木立を散らす */
+export function makeTrees(spots: { x: number; z: number; r: number; n: number }[]) {
+  const r = rng(91), g = new THREE.Group(), ms: THREE.Matrix4[] = []
+  const blob = (x: number, y: number, z: number, k: number) => {
+    const b = new THREE.IcosahedronGeometry(k, 2), p = b.attributes.position!
+    for (let i = 0; i < p.count; i++) { const f = 0.8 + 0.4 * vnoise(p.getX(i) * 2.3 + x * 5 + 40, p.getY(i) * 2.3 + p.getZ(i) * 1.7 + 40); p.setXYZ(i, p.getX(i) * f, p.getY(i) * f * 0.72, p.getZ(i) * f) }
+    b.computeVertexNormals()
+    return b.translate(x, y, z)
   }
+  const crown = mergeGeometries([blob(0, 4.6, 0, 2.5), blob(1.7, 3.8, 0.7, 1.8), blob(-1.4, 3.9, 1.1, 1.8), blob(0.1, 3.7, -1.8, 1.9)])
+  for (const s of spots) for (let i = 0; i < s.n; i++) {
+    const a = r() * 6.283, q = Math.sqrt(r()) * s.r, x = s.x + Math.cos(a) * q, z = s.z + Math.sin(a) * q
+    // 視点のまわりと、眺めの正面は空けておく
+    if (coast(x, z) < 22 || q < 42 || vnoise(x * 0.009, z * 0.009) < 0.42 || blocked(x, z, 2.5)) continue
+    if (onStrip(x, z) || inBusYard(x, z) || NO_TREES.some(q => Math.hypot(q.x - x, q.z - z) < q.r) || roadGap(x, z) < 1.8) continue
+    const y = height(x, z)
+    const k = 0.6 + r() * 0.8
+    ms.push(M4(x, y - 0.4, z, k, k * (0.75 + r() * 0.5), k, r() * 6.28))
+    if (q < 160) addCollider(x, z, 0.7, 0.7)
+  }
+  const leaf = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), {
+    key: 'canopy',
+    vertPars: 'varying float vK;', vertPre: 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071); transformed.x+=sin(uTime*1.1+instanceMatrix[3].x+position.y)*.03*position.y;',
+    fragPars: 'varying float vK;',
+    color: 'diffuseColor.rgb=mix(vec3(.020,.042,.014),vec3(.060,.088,.026),vK)*(.45+1.1*vn(vWP.xz*3.1+vWP.y*2.7))*(.6+.8*vn(vWP.xz*.9+vWP.y));',
+  })
+  const c = instanced(crown, leaf, ms, true), t = instanced(new THREE.CylinderGeometry(0.16, 0.3, 4, 7).translate(0, 2, 0), simpleMat(0x43372a, 0.95), ms, true)
+  cullers.add(c, 1300); cullers.add(t, 300)
+  g.add(c, t)
   return g
 }
 
 /** 石張りの歩道（水たまりは平面反射） */
-const paveMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), {
+export const paveMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), {
     key: 'pave', lamps: true, refl: true,
     fragPars: 'uniform sampler2D uNoise; float pW;',
     color: `{ vec2 q=vWP.xz/vec2(1.4,.7); vec2 w=fwidth(q); q.x+=.5*step(.5,fract(q.y*.5)); vec2 f=abs(fract(q)-.5);
@@ -282,7 +212,7 @@ const paveMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xfffff
   })
 
 // ---- 海岸の設備: 街灯・手すり・椰子・トンネル・桟橋 ----
-export function makeStreetProps(glow: GlowField) {
+export function makeStreetProps(glow: GlowField, lamps: Lamp[]) {
   const g = new THREE.Group()
   const r = rng(5)
   const metal = simpleMat(0x24272b, 0.5, 0.7)
@@ -298,29 +228,23 @@ export function makeStreetProps(glow: GlowField) {
     const ox = Math.sin(ry) * 3.8, oz = Math.cos(ry) * 3.8
     glow.add(x + ox, y + 8.5, z + oz, 0xffa55c, 7, 1.5)
   }
-  for (let k = -17; k < 90; k++) {
+  for (let k = Math.ceil(TOWN.sx0 / LAMP); k * LAMP < TOWN.sx1; k++) {
     const x = k * LAMP
     lamp(x, 4, shore(x) + 12.7, -Math.atan(shoreSlope(x)))
   }
-  for (let i = -5; i < 12; i++) for (let j = 0; j < 8; j++) {
-    for (let k = 0; k < 3; k++) {
-      const x = i * PX + 16 + k * LAMP, dr = ROW0 + j * PZ
-      if (x < -380 && j > 1) continue
-      for (const s of j ? [-1, 1] : [1]) if (Math.abs(((x % PX) + PX) % PX - 0) > 9) lamp(x, 2.5, shore(x) + dr + s * 10.6, s > 0 ? Math.PI : 0)
-    }
-    if (j) for (let d = 60 + Math.ceil((ROW0 + (j - 1) * PZ + 10 - 60) / 28) * 28; d < ROW0 + j * PZ - 9; d += 28)
-      for (const s of [-1, 1]) lamp(i * PX + s * 10.6, 2.5, shore(i * PX) + d, s > 0 ? -Math.PI / 2 : Math.PI / 2)
-  }
+  for (const l of lamps) lamp(l.x, l.y, l.z, l.ry)
   const poleMesh = instanced(pole, metal, poles, true)
   cullers.add(poleMesh, 800)
-  g.add(poleMesh, instanced(bulb, glowMat(0xffb070, 7), poles))
+  const bulbs = instanced(bulb, glowMat(0xffb070, 7), poles)
+  cullers.add(bulbs, 1500)
+  g.add(poleMesh, bulbs)
 
   // 遊歩道: 床・手すり・ベンチ
   const rail: THREE.Matrix4[] = [], walk: THREE.Matrix4[] = [], bench: THREE.Matrix4[] = []
-  for (let x = -560; x < 1500; x += 8) {
+  for (let x = Math.ceil(TOWN.sx0 / 8) * 8; x < TOWN.sx1 - 8; x += 8) {
     const a = -Math.atan(shoreSlope(x + 4)), z = shore(x + 4), L = 8.02 / Math.cos(a)
     walk.push(M4(x + 4, 3.95, z + 6.9, L, 0.4, 13.2, a))
-    if (Math.abs(x + 4 - PIER.x) < 9) continue
+    if (x + 4 > QUAY[0][0] && x + 4 < QUAY[3][0]) continue
     for (const y of [0.5, 0.8, 1.15]) rail.push(M4(x + 4, 4.1 + y, z + 0.6, L, y > 1 ? 0.07 : 0.03, y > 1 ? 0.09 : 0.03, a))
     for (let q = 0; q < 4; q++) rail.push(M4(x + q * 2, 4.7, shore(x + q * 2) + 0.6, 0.05, 1.1, 0.05))
     if (x % 48 === 0) {
@@ -349,7 +273,7 @@ export function makeStreetProps(glow: GlowField) {
     frond.push(q.rotateY(a))
   }
   const palms: THREE.Matrix4[] = [], trunks: THREE.Matrix4[] = []
-  for (let k = -17; k < 40; k++) {
+  for (let k = Math.ceil(TOWN.sx0 / 32); k * 32 + 16 < TOWN.sx1; k++) {
     const x = k * 32 + 16, h = 7.5 + r() * 4.5
     for (const dz of [11.8]) {
       const z = shore(x) + dz
@@ -357,10 +281,7 @@ export function makeStreetProps(glow: GlowField) {
       palms.push(M4(x, 4 + h, z, 1, 1, 1, r() * 6))
     }
   }
-  for (let i = 0; i < 16; i++) {
-    const x = 1 * PX + 14 + r() * 66, z = ROW0 + 14 + r() * 54, h = 7 + r() * 6
-    trunks.push(M4(x, 4, z, 1, h / 8, 1, r() * 6)); palms.push(M4(x, 4 + h, z, 1.1, 1.1, 1.1, r() * 6))
-  }
+  for (const { x, z, h } of PALM_SPOTS) { trunks.push(M4(x, 4, z, 1, h / 8, 1, r() * 6)); palms.push(M4(x, 4 + h, z, 1, 1, 1, r() * 6)) }
   const trunk = new THREE.CylinderGeometry(0.13, 0.24, 8, 9, 10).translate(0, 4, 0)
   const tp = trunk.attributes.position!
   for (let i = 0; i < tp.count; i++) { const y = tp.getY(i) / 8; tp.setX(i, tp.getX(i) * (1 + 0.12 * ((y * 10) % 2)) + Math.sin(y * Math.PI) * 0.22) }
@@ -372,26 +293,9 @@ export function makeStreetProps(glow: GlowField) {
   cullers.add(fronds, 900); cullers.add(stems, 900)
   g.add(fronds, stems)
 
-  // トンネル坑口
-  const sh = new THREE.Shape([[-34, 0], [34, 0], [34, 27], [-34, 27]].map(p => new THREE.Vector2(p[0], p[1])))
-  for (const [cx, w, y0, h] of [[-3, 28, 0, 9], [21, 8, 7, 8]] as const) {
-    const p = new THREE.Path()
-    p.moveTo(cx - w / 2, y0); p.lineTo(cx - w / 2, y0 + h * 0.55); p.quadraticCurveTo(cx - w / 2, y0 + h, cx, y0 + h)
-    p.quadraticCurveTo(cx + w / 2, y0 + h, cx + w / 2, y0 + h * 0.55); p.lineTo(cx + w / 2, y0)
-    sh.holes.push(p)
-  }
-  const zc = shore(TUNNEL_X) + 31
-  const portal = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 5, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(0, 0, 0), conc2())
-  portal.rotation.y = Math.PI
-  portal.position.set(TUNNEL_X - 5, 4, zc)
-  portal.castShadow = true
-  const back = new THREE.Mesh(new THREE.PlaneGeometry(68, 27).rotateY(Math.PI / 2), simpleMat(0x030303, 1))
-  back.position.set(TUNNEL_X - 4.5, 17.5, zc)
-  g.add(portal, back)
-  colliders.push({ x0: TUNNEL_X - 8, x1: TUNNEL_X + 1, z0: zc - 34, z1: zc + 34 })
-
   // 桟橋と発着場
   const L = PIER.z0 - PIER.z1
+  const QZ = quaySouth(PIER.x)
   const deck = new THREE.Mesh(new THREE.BoxGeometry(PIER.w * 2, 0.8, L), paveMat)
   deck.position.set(PIER.x, 3.6, (PIER.z0 + PIER.z1) / 2)
   const pad = new THREE.Mesh(new THREE.CylinderGeometry(PIER.padR, PIER.padR - 3, 1.6, 96), paveMat)
@@ -400,9 +304,19 @@ export function makeStreetProps(glow: GlowField) {
   const pil: THREE.Matrix4[] = [], pr: THREE.Matrix4[] = [], bol: THREE.Matrix4[] = []
   for (let z = PIER.z0 - 12; z > PIER.z1; z -= 24) for (const s of [-1, 1]) pil.push(M4(PIER.x + s * 5, -4, z, 1.5, 15, 1.5))
   for (const s of [-1, 1]) {
-    for (const y of [0.6, 1.1]) pr.push(M4(PIER.x + s * 6.7, 4 + y, (PIER.z0 + PIER.z1) / 2 + 6, 0.06, 0.06, L - 14))
-    for (let z = PIER.z0 - 2; z > PIER.z1 + 4; z -= 4) pr.push(M4(PIER.x + s * 6.7, 4.55, z, 0.06, 1.1, 0.06))
-    for (let z = PIER.z0 - 6; z > PIER.z1; z -= 16) { bol.push(M4(PIER.x + s * 6.3, 4.45, z, 0.16, 0.9, 0.16)); glow.add(PIER.x + s * 6.3, 4.8, z, 0xa8d4ff, 2.6, 0.9) }
+    for (const y of [0.6, 1.1]) pr.push(M4(PIER.x + s * 6.7, 4 + y, (QZ + PIER.z1 + 18) / 2, 0.06, 0.06, QZ - PIER.z1 - 18))
+    for (let z = QZ; z > PIER.z1 + 16; z -= 4) pr.push(M4(PIER.x + s * 6.7, 4.55, z, 0.06, 1.1, 0.06))
+    for (let z = QZ - 4; z > PIER.z1 + 16; z -= 16) { bol.push(M4(PIER.x + s * 6.3, 4.45, z, 0.16, 0.9, 0.16)); glow.add(PIER.x + s * 6.3, 4.8, z, 0xa8d4ff, 2.6, 0.9) }
+  }
+  // 岸壁の手すり（桟橋の口は空ける）と足元灯
+  for (let k = 0; k < 3; k++) {
+    const [ax, az] = QUAY[k]!, [bx, bz] = QUAY[k + 1]!, L = Math.hypot(bx - ax, bz - az), n = Math.floor(L / 4), a = -Math.atan2(bz - az, bx - ax)
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t
+      if (k === 1 && (Math.abs(x - PIER.x) < PIER.w + 2 || DOCKS.some(d => Math.abs(x - d.x) < DOCK.gw / 2 + 2))) continue
+      pr.push(M4(x, 4.6, z, L / n, 0.06, 0.06, a), M4(x, 5.1, z, L / n, 0.06, 0.06, a), M4(x, 4.55, z, 0.06, 1.1, 0.06))
+      if (i % 4 === 0) { bol.push(M4(x, 4.45, z + 0.8, 0.16, 0.9, 0.16)); glow.add(x, 4.8, z + 0.8, 0xa8d4ff, 2.6, 0.9) }
+    }
   }
   for (let i = 0; i < 72; i++) {
     const a = (i / 72) * 6.2832
@@ -420,12 +334,21 @@ export function makeStreetProps(glow: GlowField) {
   }
   ring(50, 50.4, 0x8cc8ff, 2.2); ring(20, 20.5, 0xffb268, 2.4); ring(12, 12.12, 0xffb268, 1.6)
 
-  // 風車と沖の小舟の灯
+  // 平久保埼灯台
+  {
+    const x = -16040, z = 30148, y = height(x, z), white = simpleMat(0xe8e6e0, 0.7)
+    const t = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.5, 13, 24).translate(0, 5.5, 0), white), k = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 2, 16), glowMat(0xffe6b0, 3)), c = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 8, 0, 6.3, 0, 1.6), white)
+    t.position.set(x, y, z); k.position.set(x, y + 13, z); c.position.set(x, y + 14, z)
+    t.castShadow = true
+    g.add(t, k, c)
+    glow.add(x, y + 13, z, 0xffe6b0, 26, 2, 0.9)
+    addCollider(x, z, 5, 5)
+  }
+  // 沖の小舟の灯
   for (let i = 0; i < 420; i++) {
-    const x = -8000 + r() * 12000, z = -300 - r() * 8500
-    if (z > shore(x) - 250 || Math.hypot(x - 160, z + 1000) < 120) continue
+    const x = -9000 + r() * 18000, z = 2500 - r() * 11000
+    if (coast(x, z) > -250 || Math.hypot(x - PIER.x, z - PIER.padZ) < 600) continue
     glow.add(x, 5, z, r() < 0.7 ? 0xffb468 : 0xffffff, 8, 1.6)
   }
   return g
 }
-const conc2 = () => simpleMat(0x4b4843, 0.95)

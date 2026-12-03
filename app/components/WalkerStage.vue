@@ -81,15 +81,15 @@ function enter(i?: number) {
     <div v-if="!started" class="title" :class="{ ready: progress >= 1 }">
       <p v-if="error" class="err">{{ error }}</p>
       <template v-else>
-        <h1>星間連絡船の湾</h1>
+        <h1>星間連絡船の島</h1>
         <div v-if="progress < 1" class="load">
           <div class="bar"><i :style="{ transform: `scaleX(${progress})` }" /></div>
           <span>{{ status }}</span>
         </div>
         <template v-else>
-          <button class="go" @click="enter()">桟橋から歩き始める</button>
+          <button class="go" @click="enter()">離島ターミナルから歩き始める</button>
           <ol>
-            <li v-for="(v, i) in views" :key="v.name"><button @click="enter(i)"><b>{{ i + 1 }}</b>{{ v.name }}<small>{{ v.sub }}</small></button></li>
+            <li v-for="(v, i) in views" :key="v.name"><button @click="enter(i)"><b>{{ i < 10 ? (i + 1) % 10 : "・" }}</b>{{ v.name }}<small>{{ v.sub }}</small></button></li>
           </ol>
         </template>
       </template>
@@ -102,7 +102,7 @@ function enter(i?: number) {
           <dt>マウス</dt><dd>見回す（ホイールで望遠）</dd>
           <dt>F</dt><dd>{{ st.flying ? '降りる（船の上にも降りられます）' : '飛ぶ' }}</dd>
           <template v-if="st.flying"><dt>Space / Q</dt><dd>上昇 / 下降</dd></template>
-          <dt>1 – 7</dt><dd>視点を移動</dd>
+          <dt>1 – 9, 0</dt><dd>視点を移動</dd>
           <dt>T</dt><dd>時間帯を変える</dd>
           <dt>G</dt><dd>船を glTF で書き出す</dd>
           <dt>C / M / H</dt><dd>シネマ枠 / 消音 / 表示切替</dd>
@@ -116,6 +116,8 @@ function enter(i?: number) {
       <p v-if="st.note" class="act" role="status">{{ st.note }}</p>
       <p v-else-if="st.inTram || st.near" class="act">E：{{ st.inTram ? '降りる' : 'トラムに乗る' }}</p>
     </template>
+    <!-- 地図データの利用条件により、表示切替に関わらず常に出す -->
+    <p class="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>　標高: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 標高タイル</a>を加工</p>
     <!-- タイトル画面から表示する -->
     <p v-if="help && st.fps" class="fps">{{ Math.round(st.fps) }} <small>FPS</small></p>
   </div>
@@ -146,6 +148,8 @@ dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; 
 dt { color: #ffcf9f; } dd { margin: 0; opacity: .85; }
 .act { position: absolute; left: 50%; bottom: 15%; transform: translateX(-50%); margin: 0; padding: 9px 18px; background: rgb(8 10 16 / .62); border-radius: 2px; font-size: 14px; }
 .fps { position: absolute; right: 24px; top: 18px; margin: 0; font-size: 20px; font-weight: 300; font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 1px 6px rgb(0 0 0 / .7); }
+.credit { position: absolute; right: 12px; bottom: 8px; margin: 0; font-size: 11px; opacity: .8; text-shadow: 0 1px 4px rgb(0 0 0 / .8); }
+.credit a { color: inherit; }
 .fps small { display: inline; margin: 0; }
 .export { position: absolute; right: 24px; top: 58px; width: min(320px, calc(100vw - 48px)); box-sizing: border-box; padding: 18px 20px; background: rgb(8 10 16 / .84); border-radius: 2px; font-size: 14px; }
 .export h2 { margin: 0 0 10px; font-size: 16px; font-weight: 500; }

@@ -1,0 +1,119 @@
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import type { GlowField } from './atmosphere'
+import { POLYS, RECTS } from './buildings-data'
+import { nearestRoad } from './roads'
+import { M4, facadeMaterial, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
+import { SDF, VILLAGES, addCollider, bytes, height, rng } from './world'
+
+export type P2 = [number, number]
+/** 窓のある壁 1 枚（または箱 1 つ）。s は facadeMaterial の aSeed */
+export interface Part { m: THREE.Matrix4; s: [number, number, number, number] }
+
+/** 輪郭（x-z 平面で面積が正の向き）の各辺に壁を立てる */
+export function walls(g: P2[], y: number, h: number, s: Part['s'], out: Part[]) {
+  g.forEach(([ax, az], i) => {
+    const [bx, bz] = g[(i + 1) % g.length]!, dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz)
+    if (L < 0.05) return
+    const ry = Math.atan2(dz, -dx), x = (ax + bx) / 2, z = (az + bz) / 2
+    out.push({ m: M4(x, y, z, L, h, 1, ry), s })
+    // 壁のすぐ内側に厚みを持たせて、走っても抜けないようにする
+    addCollider(x - (dz / L) * 0.6, z + (dx / L) * 0.6, L, 1.2, ry)
+  })
+}
+/** 輪郭を塞ぐ水平面 */
+export function lid(g: P2[], y: number) {
+  const v: number[] = []
+  for (const f of THREE.ShapeUtils.triangulateShape(g.map(p => new THREE.Vector2(...p)), []))
+    for (const k of [f[0]!, f[2]!, f[1]!]) v.push(g[k]![0], y, g[k]![1])
+  const q = new THREE.BufferGeometry()
+  q.setAttribute('position', new THREE.Float32BufferAttribute(v, 3))
+  q.computeVertexNormals()
+  return q
+}
+export const parts = (geo: THREE.BufferGeometry, mat: THREE.Material, l: Part[]) => {
+  const q = geo.clone()
+  q.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(l.flatMap(p => p.s)), 4))
+  return instanced(q, mat, l.map(p => p.m), true)
+}
+const ROOF = 0x83807a
+
+/** 実際の輪郭による島じゅうの建物。視界の判定ができるよう区画ごとにまとめる */
+export function makeBuildings(glow: GlowField) {
+  const g = new THREE.Group(), r = rng(417), CHUNK = 2500
+  /** 宅地の度合い（海岸距離と同じ格子）。建物から 1 格子ぶん広げる */
+  const yards = new Float32Array(SDF.w * SDF.h)
+  const yard = (x: number, z: number) => {
+    const i = Math.round((x - SDF.x0) / SDF.s), j = Math.round((z - SDF.z0) / SDF.s)
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) yards[(j + b) * SDF.w + i + a]! += a || b ? 0.12 : 0.35
+  }
+  interface Chunk { box: Part[]; wall: Part[]; roof: THREE.BufferGeometry[]; hip: THREE.Matrix4[]; green: THREE.Matrix4[] }
+  const chunks = new Map<string, Chunk>()
+  const at = (x: number, z: number) => {
+    const k = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`
+    let c = chunks.get(k)
+    if (!c) chunks.set(k, (c = { box: [], wall: [], roof: [], hip: [], green: [] }))
+    return c
+  }
+  /** 中層は窓の大きい外壁も混ぜる。shop は 1 階を店にする */
+  const seed = (h: number, shop: boolean): Part['s'] => [r(), h > 12 && r() < 0.35 ? (r() < 0.5 ? 0.3 : 0.7) : r() < 0.55 ? 0.9 : r() < 0.75 ? 0.1 : 0.5, shop ? 1 : 0, 0]
+  const signs: Sign[] = [], awn: THREE.Matrix4[] = []
+  const CORE = { x: 120, z: 330 } // 美崎町・大川・730 交差点のあたり
+  const shopRoad = (x: number, z: number, reach: number) => (Math.hypot(x - CORE.x, z - CORE.z) < 750 ? nearestRoad(x, z, reach, 3) : null)
+  /** 斜面では低い側の地面から立ち上げる */
+  const ground = (g: P2[]) => { const l = g.map(p => height(...p)); return { lo: Math.min(...l) - 0.3, hi: Math.max(...l) } }
+  /** 赤瓦の割合（竹富島はほぼ全戸、集落は 3 割強、ほかは 2 割弱。実データがないので見立て） */
+  const tiled = (x: number, z: number) => {
+    const v = VILLAGES.find(v => Math.hypot(v.x - x, v.z - z) < 900)
+    return !v ? 0.16 : v.name === '竹富島' ? 0.95 : 0.35
+  }
+
+  const R = new Int16Array(bytes(RECTS).buffer)
+  for (let i = 0; i < R.length; i += 6) {
+    const x = R[i]!, z = R[i + 1]!, w = R[i + 2]! / 10, d = R[i + 3]! / 10, ry = R[i + 4]! / 10000, kind = R[i + 5]! & 1, h = (R[i + 5]! >> 1) / 10
+    const c = Math.cos(ry), s = Math.sin(ry), o = at(x, z)
+    const road = kind || h < 3.5 ? null : shopRoad(x, z, Math.max(w, d) / 2 + 7)
+    // アーケード沿いも 1 階は店（看板と庇はアーケード側で作る）
+    const mall = !kind && h >= 3.5 && Math.hypot(x + 95, z - 245) < 85 && !!nearestRoad(x, z, Math.max(w, d) / 2 + 5, 6)
+    const { lo, hi } = ground(([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]): P2 => [x + (a * w * c + b * d * s) / 2, z + (-a * w * s + b * d * c) / 2]))
+    addCollider(x, z, w, d, ry)
+    if (!kind) yard(x, z)
+    const m = M4(x, lo, z, w, hi - lo + h, d, ry)
+    if (kind) { o.green.push(m); continue }
+    o.box.push({ m, s: seed(h, !!road || mall) })
+    if (road) {
+      // 道に面した側に庇と看板
+      const lx = road.dx * c - road.dz * s, lz = road.dx * s + road.dz * c, side = Math.abs(lx) / w > Math.abs(lz) / d
+      const n = side ? ry + (lx > 0 ? Math.PI / 2 : -Math.PI / 2) : ry + (lz > 0 ? 0 : Math.PI), dep = (side ? w : d) / 2, wid = side ? d : w
+      const on = (u: number, v: number, y: number, sx: number, sy: number, sz: number, a = 0) => M4(x + Math.cos(n) * u + Math.sin(n) * (dep + v), hi + y, z - Math.sin(n) * u + Math.cos(n) * (dep + v), sx, sy, sz, n + a)
+      if (wid > 4 && r() < 0.6) awn.push(on(0, 0.55, 3.0, wid * 0.8, 0.12, 1.1))
+      if (wid > 8 && h > 6 && r() < 0.45) signs.push({ m: on((r() - 0.5) * (wid - 7.5), 0.15, 4.6, 6.4, 1.6, 1), k: Math.floor(r() * 8) })
+      if (h > 8 && r() < 0.5) signs.push({ m: on((r() < 0.5 ? -1 : 1) * (wid / 2 - 0.4), 0.8, 6, 1.1, 4, 1, Math.PI / 2), k: 8 + Math.floor(r() * 8) })
+    }
+    if (h < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) o.hip.push(M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry))
+    if (r() < 0.13) glow.add(x, hi + h, z, 0xffb060, 4, 0.8)
+  }
+  const Q = new Int16Array(bytes(POLYS).buffer)
+  for (let i = 0; i < Q.length;) {
+    const n = Q[i]!, h = (Q[i + 1]! >> 1) / 10, x = Q[i + 2]!, z = Q[i + 3]!, o = at(x, z)
+    const p = Array.from({ length: n }, (_, k): P2 => [x + Q[i + 4 + k * 2]! / 10, z + Q[i + 5 + k * 2]! / 10])
+    i += 4 + n * 2
+    yard(x, z)
+    const { lo, hi } = ground(p)
+    walls(p, lo, hi - lo + h, seed(h, h > 3.5 && !!shopRoad(x, z, 22)), o.wall)
+    o.roof.push(lid(p, hi + h))
+  }
+
+  const fm = facadeMaterial(), tile = tileMaterial(), roof = simpleMat(ROOF, 0.95), vinyl = simpleMat(0xaab6b4, 0.5)
+  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), wall = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), hip = hipGeometry()
+  for (const c of chunks.values()) {
+    if (c.box.length) g.add(parts(box, fm, c.box))
+    if (c.wall.length) g.add(parts(wall, fm, c.wall))
+    if (c.hip.length) g.add(instanced(hip, tile, c.hip, true))
+    if (c.green.length) g.add(instanced(box, vinyl, c.green, true))
+    if (c.roof.length) { const m = new THREE.Mesh(mergeGeometries(c.roof), roof); m.receiveShadow = true; g.add(m) }
+  }
+  g.add(makeSigns(signs, glow), instanced(new THREE.BoxGeometry(1, 1, 1), simpleMat(0x4a2a20, 0.9), awn, true))
+  const density = (x: number, z: number) => yards[Math.round((z - SDF.z0) / SDF.s) * SDF.w + Math.round((x - SDF.x0) / SDF.s)]!
+  return { group: g, yards, density }
+}

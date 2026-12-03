@@ -336,12 +336,13 @@ export function shipM7() {
     s.engine([694, 226, z * 174], 76, [1, 0, 0], 0x98a4ff, { power: 6.5, depth: 210, skin })
     s.halo([712, 226, z * 174], 0x5a64ff, 420, 0.35)
     for (const x of [-524, -480]) { s.glowBox(x, 180, z * 56, 16, 7, 4, 0xa8b4ff, 7); s.halo([x, 180, z * 64], 0x90a0ff, 90, 1) } // 投光器
+    // 脚は片側 3 本（前・中央・後ろ）。discard は撤去した脚
     s.leg([-150, 130, z * 60], [-240, 70, z * 130], [-190, -8, z * 120], 24)
-    s.leg([-60, 130, z * 60], [0, 60, z * 130], [-110, -8, z * 150], 20)
+    s.discard(() => s.leg([-60, 130, z * 60], [0, 60, z * 130], [-110, -8, z * 150], 20))
     s.leg([300, 120, z * 60], [250, 62, z * 130], [290, -8, z * 110], 22)
-    s.leg([380, 130, z * 70], [440, 70, z * 140], [350, -8, z * 150], 20)
+    s.discard(() => s.leg([380, 130, z * 70], [440, 70, z * 140], [350, -8, z * 150], 20))
     s.leg([500, 150, z * 60], [580, 84, z * 110], [620, -8, z * 110], 34, true)
-    s.leg([440, 140, z * 70], [500, 80, z * 130], [520, -8, z * 140], 28, true)
+    s.discard(() => s.leg([440, 140, z * 70], [500, 80, z * 130], [520, -8, z * 140], 28, true))
     s.discard(() => { for (let i = 0; i < 26; i++) s.cyl([560 + s.r() * 30, 140 + s.r() * 150, z * s.r() * 44], [640 + s.r() * 60, 140 + s.r() * 150, z * s.r() * 44], 2 + s.r() * 5) })
   }
   // 上甲板の張り出しと通信塔
@@ -374,9 +375,10 @@ export function shipRelay() {
   const low = new Loft([[-700, 60, 10, 30, 0, 350, 3], [-200, 360, 40, 90, 0, 330, 3], [400, 420, 50, 120, 0, 330, 3], [800, 120, 20, 50, 0, 350, 3]])
   s.loftDark(low, 120, 60)
   s.scatter(low, 0, 1, 0.45, 1.05, 2400, 10, 60)
-  for (const [x, z] of [[160, -60], [160, 60], [330, -60], [330, 60]] as const) s.box(x, 3400, z, 66, 5800, 50)
-  s.glowBox(245, 3000, 0, 34, 5200, 34, 0xffc890, 1.5)
-  for (let i = 0; i < 50; i++) s.box(245, 560 + i * 110, 0, 230, 8, 150)
+  for (const [x, z] of [[160, -60], [160, 60], [330, -60], [330, 60]] as const) s.tallBox(x, 5450, z, 66, 9900, 50)
+  // 軌道エレベーター: 高度 26km まで建て、天辺は霞の中に消す
+  s.tallBox(245, 5400, 0, 34, 10000, 34, true)
+  for (let i = 0; i < 90; i++) s.tallBox(245, 560 + i * 110, 0, 230, 8, 150)
   for (let i = 0; i < 12; i++) s.beam(-500 + i * 100, 260, (s.r() - 0.5) * 200, 0, 9, 0xffc890, 0.4)
   s.citadel(100, 480, 0, 700, 90, 400, 90)
   return s.finish()
@@ -438,6 +440,8 @@ export class Fleet {
     const lanes: [number, number, number, number, number, number][] = [
       [-2500, 420, -700, 5200, 60, -300], [2600, 700, -900, -6200, 500, -1600], [-600, 900, -1500, -2600, 500, -5200], [900, 300, -400, 1900, 700, -4200],
       [-1500, 500, -1200, -7200, 700, -2800], [1500, 1500, -3300, -6000, 300, -4200], [-6500, 1900, -5200, 7800, -600, -3600], [300, 200, -1200, 300, 900, -8800],
+      // 軌道エレベーターの昇降機（上り・下り）
+      [-560, 1300, -16290, 0, 21000, 0], [-220, 22300, -16290, 0, -21000, 0],
     ]
     for (const l of lanes) for (let i = 0; i < 80; i++) {
       pos.push(l[0] + (r() - 0.5) * 120, l[1] + (r() - 0.5) * 90, l[2] + (r() - 0.5) * 120); dir.push(l[3], l[4], l[5]); dat.push(r(), 90 + r() * 60)
@@ -449,7 +453,7 @@ export class Fleet {
       vertexShader: `attribute vec3 dir; attribute vec2 dat; varying vec3 vC; uniform float uPxH; ${NOISE_GLSL}${ATMOS_GLSL}
         void main(){ float t=fract(dat.x+uTime*dat.y/length(dir)); vec3 w=position+dir*t; vec4 mv=viewMatrix*vec4(w,1.); gl_Position=projectionMatrix*mv;
           float s=16.*projectionMatrix[1][1]*uPxH*.5/max(-mv.z,1.); gl_PointSize=clamp(s,2.4,5.); vec3 ins; vec3 c=dat.x<.6?vec3(1.,.86,.66):dat.x<.85?vec3(.6,.8,1.):vec3(1.,.3,.16);
-          vC=c*fogExt(w,ins)*2.6*min(1.,.35+s/2.4)*smoothstep(0.,.04,t)*smoothstep(1.,.96,t); }`,
+          vC=c*fogExt(w,ins)*2.6*min(1.,.35+s/2.4)*smoothstep(0.,.04,t)*smoothstep(1.,.96,t)*(1.-smoothstep(5000.,20000.,w.y)); }`,
       fragmentShader: 'varying vec3 vC; void main(){ float r=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(vC*exp(-r*r*4.)*step(r,1.),1.); }',
     }))
     p.frustumCulled = false

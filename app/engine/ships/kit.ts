@@ -151,6 +151,8 @@ float shipShadow(){
   vec4 q=uShMat*vec4(vOP,1.); if(q.x<0.||q.x>1.||q.y<0.||q.y>1.) return 1.;
   float s=0.; float a=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))))*1.57; vec2 e=vec2(cos(a),sin(a))/1500.; s+=step(q.z-uShBias,shTex(q.xy+e))+step(q.z-uShBias,shTex(q.xy-e))+step(q.z-uShBias,shTex(q.xy+vec2(-e.y,e.x)))+step(q.z-uShBias,shTex(q.xy+vec2(e.y,-e.x))); return s/4.;
 }`
+/** 高度 5km から霞み始め、23km で完全に消える */
+const SKY_FADE = 'diffuseColor.a*=1.-smoothstep(5000.,23000.,vWP.y); if(diffuseColor.a<.003) discard;'
 const VERT_OP = `{ vec4 o4=vec4(transformed,1.);
 #ifdef USE_INSTANCING
 o4=instanceMatrix*o4;
@@ -298,8 +300,10 @@ export class Ship {
   }
 
   /** 機械部: 窓明かりと細かな面割りを持つ暗色金属 */
-  darkMat = patch(new THREE.MeshStandardMaterial({ color: 0x2b2e34, roughness: 0.5, metalness: 0.55, side: THREE.DoubleSide }), {
-    key: 'shipdark', direct: 'shipShadow()', uniforms: this.su,
+  /** fade: 高度とともに空へ溶ける版（軌道塔用） */
+  private makeDark(fade = false) {
+    return patch(new THREE.MeshStandardMaterial({ color: 0x2b2e34, roughness: 0.5, metalness: 0.55, side: fade ? THREE.FrontSide : THREE.DoubleSide, transparent: fade }), {
+    key: fade ? 'shipdark-fade' : 'shipdark', direct: 'shipShadow()', uniforms: this.su,
     vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying float vNoW; uniform mat4 uShip;', vert: VERT_OP + 'vHot=hot; vNoW=step(uv.x,-5.);',
     fragPars: `${SHADOW_GLSL} uniform sampler2D uNoise; uniform vec3 uWarm; uniform float uWin; varying float vNoW,vHot; vec3 dE; float dR;`,
     color: /* glsl */ `{
@@ -335,10 +339,12 @@ export class Ship {
       }
       // 開口部奥からの照り返し
       float g=texture2D(uNoise,vOP.xy*.0017+.4).a*1.05; dE+=diffuseColor.rgb*uWarm*smoothstep(.5,.8,g)*2.2*uWin*5.;
-    }`,
+    }` + (fade ? SKY_FADE : ''),
     rough: 'roughnessFactor=dR;',
     emis: 'totalEmissiveRadiance+=dE*mix(.7,1.,uNight);',
-  })
+    })
+  }
+  darkMat = this.makeDark()
   whiteMat = this.hullMat({ color: 0xc9c9cc, panel: 12 })
 
   // ---- 形状 ----
@@ -454,8 +460,11 @@ export class Ship {
   }
   /** 乱数列だけ進めて形状は捨てる（撤去した構造の後に続く部品の配置を変えないため） */
   discard(f: () => void) {
-    const d = this.dark.length, h = this.halos.length, n = this.nur.map(l => l.length)
+    const d = this.dark.length, w = this.white.length, h = this.halos.length, n = this.nur.map(l => l.length)
+    const gl = new Map([...this.glows].map(([k, v]) => [k, v.g.length]))
     f()
+    this.white.length = w
+    for (const [k, v] of this.glows) { v.g.length = gl.get(k) ?? 0; if (!v.g.length) this.glows.delete(k) }
     this.nur.forEach((l, i) => (l.length = n[i]!))
     this.dark.length = d
     this.halos.length = h
@@ -575,6 +584,12 @@ export class Ship {
       }
     }
   }
+  private tall: THREE.BufferGeometry[] = []
+  private tallGlow: THREE.BufferGeometry[] = []
+  /** 宇宙まで伸びる構造。上へ行くほど空に溶け、天辺は見えない */
+  tallBox(x: number, y: number, z: number, w: number, h: number, d: number, glow = false) {
+    (glow ? this.tallGlow : this.tall).push(new THREE.BoxGeometry(w, h, d).translate(x, y, z))
+  }
   /** 船底から海面へ降りる光柱 */
   beam(x: number, y: number, z: number, y2: number, r: number, c: number, p = 0.5) {
     const g = new THREE.CylinderGeometry(r * 0.7, r * 1.25, y - y2, 20, 1, true).translate(x, (y + y2) / 2, z)
@@ -608,6 +623,12 @@ export class Ship {
       const m = glowMat(c, p)
       m.side = THREE.DoubleSide
       this.group.add(new THREE.Mesh(clean(g), m))
+    }
+    if (this.tall.length) {
+      const body = new THREE.Mesh(clean(this.tall), this.makeDark(true))
+      body.userData.tall = true
+      const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc890).multiplyScalar(1.5), transparent: true }), { key: 'glow-fade', color: SKY_FADE })
+      this.group.add(body, new THREE.Mesh(clean(this.tallGlow), m))
     }
     const kits = greebleKits()
     this.nur.forEach((l, i) => {

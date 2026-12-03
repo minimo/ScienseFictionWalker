@@ -101,7 +101,7 @@ export function toPlainGroup(ship: Ship, name: string) {
       const t = new THREE.Matrix4(), l: THREE.BufferGeometry[] = []
       for (let i = 0; i < (o.userData.full ?? o.count); i++) { o.getMatrixAt(i, t); l.push(plain(o.geometry).clone().applyMatrix4(t)) }
       add(mergeGeometries(l), dark, `Greeble_${++part}`)
-    } else if (m === ship.darkMat || o.userData.tall || (o.userData.rig && !(m instanceof THREE.MeshBasicMaterial))) add(plain(o.geometry), dark, 'Machinery')
+    } else if (m === ship.darkMat || o.userData.tall || (o.userData.rig && !(m instanceof THREE.MeshBasicMaterial) && !m.userData.hull)) add(plain(o.geometry), dark, 'Machinery')
     else if (m instanceof THREE.MeshBasicMaterial) {
       const c = (m.userData.base as THREE.Color | undefined) ?? m.color, k = Math.max(c.r, c.g, c.b, 1e-4)
       add(o.geometry, new THREE.MeshStandardMaterial({

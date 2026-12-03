@@ -47,6 +47,7 @@ function markings(marks: Mark[]): Pick<HullOpt, 'decal' | 'decalRect' | 'marks'>
 /** 057: 桟橋に接岸する白い流線形の連絡船（全長約 640m） */
 export function ship057() {
   const s = new Ship('LN-057 ハルシオン', 57, 400, 3)
+  s.flight = true
   s.su.uWarm.value.set(0xffc27a); s.su.uWin.value = 0.13
   const body = new Loft([
     [-320, 2, 2, 2, 0, 34, 2], [-300, 34, 12, 10, 0, 34, 2.2], [-210, 108, 34, 22, 0, 33, 2.2], [-90, 168, 60, 34, 0, 32, 2.1],
@@ -105,6 +106,7 @@ export function ship057() {
 /** 003: 弓なりの背と長い垂下翼を持つ大型客船（約 1150m） */
 export function ship003() {
   const s = new Ship('LN-003 グランドアーク', 3, 720, 4.5)
+  s.flight = true; s.nose = -1
   s.su.uWarm.value.set(0xffa866); s.su.uWin.value = 0.12
   const body = new Loft([
     [-420, 96, 40, 150, 0, 96, 3], [-400, 128, 58, 176, 0, 98, 3], [-330, 170, 80, 160, 0, 104, 2.7], [-200, 214, 96, 112, 0, 112, 2.4],
@@ -174,6 +176,7 @@ export function ship003() {
 /** C1: 二連の巨大リング推進器を持つ貨客船（約 1900m） */
 export function shipC1() {
   const s = new Ship('C1 アンヴィル', 11, 1100, 6)
+  s.flight = true
   s.su.uWarm.value.set(0xff9040); s.su.uWin.value = 0.14
   const body = new Loft([
     [-420, 250, 120, 120, 0, 190, 2.2], [-390, 284, 138, 134, 0, 190, 2.2], [-200, 290, 138, 132, 0, 190, 2.2], [100, 272, 118, 118, 0, 186, 2.2],
@@ -314,6 +317,7 @@ export function ship03() {
 /** M7: 落日を背に立つ歩脚の巨船（約 1250m） */
 export function shipM7() {
   const s = new Ship('M-7 メリディアン', 707, 800, 5.5)
+  s.flight = true; s.nose = -1
   s.su.uWarm.value.set(0xff6a30); s.su.uWin.value = 0.1
   const body = new Loft([
     [-620, 70, 24, 34, 0, 300, 3.4], [-606, 120, 40, 46, 0, 300, 3.4], [-500, 190, 58, 62, 0, 304, 3.2], [-250, 250, 78, 70, 0, 310, 3], [100, 270, 88, 72, 0, 318, 3],
@@ -342,7 +346,7 @@ export function shipM7() {
   s.hull(chin, { color: 0x8f8f92, panel: 20 }, { segU: 60, segV: 48 })
   for (const z of [-1, 1]) {
     s.engine([694, 226, z * 174], 76, [1, 0, 0], 0x98a4ff, { power: 6.5, depth: 210, skin })
-    s.halo([712, 226, z * 174], 0x5a64ff, 420, 0.35)
+    s.thrust(() => s.halo([712, 226, z * 174], 0x5a64ff, 420, 0.35))
     for (const x of [-524, -480]) { s.glowBox(x, 180, z * 56, 16, 7, 4, 0xa8b4ff, 7); s.halo([x, 180, z * 64], 0x90a0ff, 90, 1) } // 投光器
     // 脚は片側 3 本（前・中央・後ろ）。discard は撤去した脚
     s.leg([-150, 130, z * 60], [-240, 70, z * 130], [-190, -8, z * 120], 24)

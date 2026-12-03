@@ -45,7 +45,7 @@ export class Flight {
   private fxU = { uStir: { value: 0 }, uSize: { value: 1 } }
   constructor(public ship: Ship, parent: THREE.Object3D) {
     const e = ship.home.elements
-    this.dir = new THREE.Vector3(e[0], e[1], e[2]).normalize()
+    this.dir = new THREE.Vector3(e[0], e[1], e[2]).normalize().multiplyScalar(ship.nose)
     const S = (this.fxU.uSize.value = ship.radius * ship.scale * 0.75)
     // 船底の圧力で荒れる海面
     this.wash = new THREE.Mesh(new THREE.CircleGeometry(S * 1.7, 96).rotateX(-Math.PI / 2), patch(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false }), {

@@ -99,7 +99,7 @@ export class Engine {
   private escort: Ship | null = null
   /** 乗っている船の傾き。甲板の上では船の床を水平として扱う */
   private tilt = new THREE.Quaternion()
-  private baked = 0; private bakedFold = 0
+  private baked = new Map<Ship, [number, number]>()
   note = ''; private noteT = 0
   yaw = 0; pitch = 0; inTram = false; local = new THREE.Vector3()
   preset = 'golden'
@@ -522,8 +522,9 @@ export class Engine {
   private rebake() {
     for (const { ship } of this.fleet.flights) {
       const a = ship.group.quaternion.angleTo(new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(ship.home))), f = +(ship.fold >= 0.5)
-      if (Math.abs(a - this.baked) < 0.035 && f === this.bakedFold) continue
-      this.baked = a; this.bakedFold = f
+      const b = this.baked.get(ship) ?? [0, 0]
+      if (Math.abs(a - b[0]) < 0.035 && f === b[1]) continue
+      this.baked.set(ship, [a, f])
       ship.bakeShadow(this.r, U.uSunDir.value)
     }
   }

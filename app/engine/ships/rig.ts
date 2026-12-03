@@ -27,7 +27,8 @@ export function legPose(l: LegRig, t: number, out: THREE.Matrix4[]) {
   const h = a.clone().lerp(v(l.a1), ease(0.2, 1, t)), g = f.clone().lerp(v(l.f1), ease(0, 1, t))
   const d = g.clone().sub(h), D = THREE.MathUtils.clamp(d.length(), Math.abs(L1 - L2) + 0.5, L1 + L2 - 0.01)
   // 膝は外側から船首方向へ向きを変え、船体の中に収める
-  const pole = across(p0.clone().lerp(new THREE.Vector3(1, 0.15, 0), ease(0, 0.75, t)), d).normalize()
+  // 膝の向き（船首側か船尾側か）は接地時のまま保つ
+  const pole = across(p0.clone().lerp(new THREE.Vector3(Math.sign(p0.x) || 1, 0.15, 0), ease(0, 0.75, t)), d).normalize()
   const c = (L1 * L1 + D * D - L2 * L2) / (2 * D)
   const n = h.clone().addScaledVector(d.clone().normalize(), c).addScaledVector(pole, Math.sqrt(Math.max(0, L1 * L1 - c * c)))
   const shin = carry(k, f, p0, n, g, pole)

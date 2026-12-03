@@ -222,6 +222,8 @@ export class Ship {
   // ---- 出航する船だけの仕組み ----
   /** 脚の格納・機関の出力・噴流を持つ船か */
   flight = false
+  /** 船首の向き: +X なら 1、-X なら -1 */
+  nose = 1
   /** 停泊位置から離れているか */
   away = false
   /** 停泊時の姿勢からの移動量（ワールド座標）とその逆 */
@@ -232,16 +234,16 @@ export class Ship {
   private fields: Partial<Record<Tag, GlowField>> = {}
   private thrMats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] = []
   private plumes: THREE.Mesh[] = []
-  private rig: { g: THREE.BufferGeometry; c?: number; p?: number; tag?: Tag }[] = []
+  private rig: { g: THREE.BufferGeometry; c?: number; p?: number; tag?: Tag; white?: boolean }[] = []
   private poses: THREE.Matrix4[] = []
   private legs: LegRig[] = []
   private fans: { i: number; m: THREE.Matrix4; inv: THREE.Matrix4; sp: number }[] = []
   private rigMeshes: THREE.Mesh[] = []
   fold = 0; private fanA = 0
   /** 可動部品として登録する。i は姿勢行列の番号 */
-  private move(i: number, g: THREE.BufferGeometry, c?: number, p?: number, tag?: Tag) {
+  private move(i: number, g: THREE.BufferGeometry, c?: number, p?: number, tag?: Tag, white = false) {
     indexed(g).setAttribute('part', new THREE.BufferAttribute(new Float32Array(g.attributes.position!.count).fill(i), 1))
-    this.rig.push({ g, c, p, tag })
+    this.rig.push({ g, c, p, tag, white })
   }
   /** 脚の格納 0（接地）〜 1（格納） */
   setFold(k: number) {
@@ -271,7 +273,7 @@ export class Ship {
   pose(dx: number, dy: number, dz: number, pitch: number) {
     const g = this.group, q = new THREE.Vector3().setFromMatrixPosition(this.home)
     g.position.set(q.x + dx, q.y + dy, q.z + dz)
-    g.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.ry).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pitch))
+    g.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.ry).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pitch * this.nose))
     g.updateMatrixWorld(true)
     this.delta.copy(g.matrixWorld).multiply(q4.copy(this.home).invert())
     this.deltaInv.copy(this.delta).invert()
@@ -287,7 +289,7 @@ export class Ship {
   constructor(public name: string, seed: number, public radius: number, public scale = 1) { this.r = rng(seed) }
 
   // ---- マテリアル ----
-  hullMat(o: HullOpt) {
+  hullMat(o: HullOpt, rig = 0) {
     const cuts = o.cuts || [], n = 8
     const A: THREE.Vector4[] = [], B: THREE.Vector3[] = []
     for (let i = 0; i < n; i++) {
@@ -297,15 +299,16 @@ export class Ship {
     }
     const band = o.band || [1e6, 1, 0]
     const mat = patch(new THREE.MeshStandardMaterial({ color: o.color, roughness: o.rough ?? 0.36, metalness: o.metal ?? 0.25 }), {
-      key: 'hull', direct: 'shipShadow()',
+      key: `hull${rig}`, direct: 'shipShadow()',
       uniforms: {
-        ...this.su, uCA: { value: A }, uCB: { value: B }, uTrim: { value: new THREE.Color(o.trim ?? 0xffa050) },
+        ...this.su, uPose: { value: this.poses }, uCA: { value: A }, uCB: { value: B }, uTrim: { value: new THREE.Color(o.trim ?? 0xffa050) },
         uPanel: { value: o.panel ?? 22 }, uDecal: { value: o.decal ?? blank() }, uDR: { value: new THREE.Vector4(...(o.decalRect ?? [1e6, 0, 1, 1])) },
         uUnder: { value: new THREE.Color(o.under ?? 0xff9a50).multiplyScalar(o.underI ?? 0) },
         uBand: { value: new THREE.Vector2(band[0], band[1]) }, uBandC: { value: new THREE.Color(band[2]) }, uDirt: { value: o.dirt ?? 1 }, uPorts: { value: o.windows === false ? 0 : 1 },
       },
-      vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying vec3 vON; varying vec2 vPU;',
-      vert: VERT_OP + 'vHot=hot; vPU=uv; vON=normal;',
+      vertPars: `attribute float hot; varying float vHot; varying vec3 vOP; varying vec3 vON; varying vec2 vPU; ${rig ? rigPars(rig) : ''}`,
+      vertPre: rig ? RIG_POS + 'vNormal=normalize(normalMatrix*(mat3(uPose[int(part+.5)])*objectNormal));' : '',
+      vert: (rig ? 'vOP=position;' : VERT_OP) + 'vHot=hot; vPU=uv; vON=normal;',
       fragPars: /* glsl */ `${SHADOW_GLSL}
         varying float vHot; varying vec3 vON; varying vec2 vPU; uniform vec4 uCA[8]; uniform vec3 uCB[8]; uniform vec3 uTrim,uUnder,uBandC; uniform float uPanel,uDirt,uPorts;
         uniform sampler2D uDecal,uNoise; uniform vec4 uDR; uniform vec2 uBand; vec3 hE; float hR; vec3 hT;
@@ -499,9 +502,9 @@ export class Ship {
     if (this.r() < 0.6) this.halo([x, y + h, z], 0xff4020, h * 0.14, 2.4, 1.2 + this.r())
   }
   /** 船軸方向 x より後ろにある機械部品を取り除く */
-  trimAft(x: number) { this.nur = this.nur.map(l => l.filter(m => m.elements[12]! >= x)) }
+  trimAft(x: number) { this.trimIf(px => px < x) }
   /** 船軸方向 x より前にある機械部品を取り除く */
-  trimParts(x: number) { this.nur = this.nur.map(l => l.filter(m => m.elements[12]! <= x)) }
+  trimParts(x: number) { this.trimIf(px => px > x) }
   /** 回転体の筒に船体と同じ外板を張る（継ぎ目は軸方向 = 実寸、周方向 = 船体と同じ幅） */
   private skinLathe(g: THREE.BufferGeometry, rows: number, r: number, o: HullOpt) {
     const p = g.attributes.position!, n = g.attributes.normal!, uv = g.attributes.uv!, ix = g.index!, around = Math.max(4, Math.round((r * 7.5) / 45))
@@ -521,7 +524,9 @@ export class Ship {
   }
   /** 条件に合う機械部品だけを取り除く（船体座標） */
   trimIf(f: (x: number, y: number, z: number) => boolean) {
-    this.nur = this.nur.map(l => l.filter(m => !f(m.elements[12]!, m.elements[13]!, m.elements[14]!)))
+    const keep = (m: THREE.Matrix4) => !f(m.elements[12]!, m.elements[13]!, m.elements[14]!)
+    this.nur = this.nur.map(l => l.filter(keep))
+    this.legNur = this.legNur.filter(q => keep(q.m))
   }
   /** 放熱フィン列（機関まわりの機械装飾） */
   radiators(x: number, y: number, w: number, h: number, d: number, n: number) {
@@ -532,7 +537,7 @@ export class Ship {
   /** 乱数列だけ進めて形状は捨てる（撤去した構造の後に続く部品の配置を変えないため） */
   discard(f: () => void) {
     const d = this.dark.length, w = this.white.length, h = this.halos.length, n = this.nur.map(l => l.length)
-    const rg = this.rig.length, ps = this.poses.length, lg = this.legs.length
+    const rg = this.rig.length, ps = this.poses.length, lg = this.legs.length, ln = this.legNur.length
     const gl = new Map([...this.glows].map(([k, v]) => [k, v.g.length]))
     f()
     this.white.length = w
@@ -540,7 +545,7 @@ export class Ship {
     this.nur.forEach((l, i) => (l.length = n[i]!))
     this.dark.length = d
     this.halos.length = h
-    this.rig.length = rg; this.poses.length = ps; this.legs.length = lg
+    this.rig.length = rg; this.poses.length = ps; this.legs.length = lg; this.legNur.length = ln
   }
   /** 艦橋状の積層構造 */
   citadel(x: number, y: number, z: number, w: number, h: number, d: number, n = 46) {
@@ -670,17 +675,19 @@ export class Ship {
     for (let i = 0; i < 6; i++) this.poses.push(new THREE.Matrix4())
     this.tag = 'leg'
     const d = this.dark.length, n = this.nur.map(l => l.length)
-    this.legPart = (i, g, c, p) => this.move(base + i, g, c, p, 'leg')
-    this.leg_(a, k, f, r, false)
+    this.legPart = (i, g, c, p, w) => this.move(base + i, g, c, p, 'leg', w)
+    this.leg_(a, k, f, r, white)
     this.legPart = null
-    this.nur.forEach((l, i) => { for (const m of l.splice(n[i]!)) this.move(base, greebleKits()[i]!.clone().applyMatrix4(m)) })
+    // 脚の機械部品は後で外殻の整理（trim*）の対象になるので、行列のまま持っておく
+    this.nur.forEach((l, i) => { for (const m of l.splice(n[i]!)) this.legNur.push({ m, kind: i, part: base }) })
     this.dark.length = d
     this.tag = t
     this.legs.push({ base, a, k, f, r, a1: [...a], f1: [...f] })
   }
-  private legPart: ((i: number, g: THREE.BufferGeometry, c?: number, p?: number) => void) | null = null
-  /** 直前に dark へ積んだ n 個を関節 i に移す */
-  private toLeg(i: number, n = 1) { if (this.legPart) for (const g of this.dark.splice(this.dark.length - n)) this.legPart(i, g) }
+  private legPart: ((i: number, g: THREE.BufferGeometry, c?: number, p?: number, white?: boolean) => void) | null = null
+  private legNur: { m: THREE.Matrix4; kind: number; part: number }[] = []
+  /** 直前に dark（white なら白い外板）へ積んだ 1 個を関節 i に移す */
+  private toLeg(i: number, white = false) { const l = white ? this.white : this.dark; if (this.legPart) this.legPart(i, l.pop()!, undefined, undefined, white) }
   private leg_(a: V3, k: V3, f: V3, r: number, white = false) {
     const seg = (p: V3, q: V3, r0: number, r1: number, w: boolean) => {
       const P = new THREE.Vector3(...p), Q = new THREE.Vector3(...q), d = Q.clone().sub(P), L = d.length()
@@ -690,7 +697,7 @@ export class Ship {
       if (!w) noWin(g)
       ;(w ? this.white : this.dark).push(g)
     }
-    seg(a, k, r * 1.25, r, white); this.toLeg(0)
+    seg(a, k, r * 1.25, r, white); this.toLeg(0, white)
     seg(k, f, r * 0.95, r * 0.65, false); this.toLeg(1)
     this.cyl([k[0], k[1], k[2] - r * 1.5], [k[0], k[1], k[2] + r * 1.5], r * 0.95, r * 0.95, false, 24); this.toLeg(0)
     for (const s of [-1, 1]) {
@@ -783,11 +790,13 @@ export class Ship {
       this.small.push(full, lite)
       this.group.add(full, lite)
     })
+    for (const q of this.legNur) this.move(q.part, greebleKits()[q.kind]!.clone().applyMatrix4(q.m))
+    this.legNur = []
     if (this.rig.length) {
       const N = this.poses.length, sets = new Map<string, typeof this.rig>()
       for (const q of this.rig) { const k = `${q.c}_${q.p}_${q.tag}`; sets.set(k, [...(sets.get(k) ?? []), q]) }
       // 脚とファンは別メッシュにし、脚だけ当たり判定と影から外せるようにする
-      const fans = new Set(this.fans.map(f => f.i)), dark = this.rig.filter(q => q.c === undefined)
+      const fans = new Set(this.fans.map(f => f.i)), dark = this.rig.filter(q => q.c === undefined && !q.white), white = this.rig.filter(q => q.white)
       const add = (l: typeof this.rig, m: THREE.Material, leg: boolean) => {
         if (!l.length) return
         const o = new THREE.Mesh(clean(l.map(q => q.g)), m)
@@ -799,6 +808,9 @@ export class Ship {
       const dm = this.makeDark(false, N)
       add(dark.filter(q => !fans.has(part(q))), dm, true)
       add(dark.filter(q => fans.has(part(q))), dm, false)
+      // 白い外板の脚: 固定部と同じ割付で外板を張る
+      for (const q of white) { const p = q.g.attributes.position!, uv = q.g.attributes.uv!; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) + p.getZ(i), p.getY(i) * 0.08) }
+      add(white, this.hullMat(this.whiteMat.userData.hull as HullOpt, N), true)
       sets.forEach((l) => {
         const { c, p, tag } = l[0]!
         if (c === undefined) return

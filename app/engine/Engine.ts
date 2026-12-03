@@ -17,6 +17,7 @@ import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
 import type { Ship } from './ships/kit'
+import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, walkHeight } from './world'
@@ -87,12 +88,18 @@ export class Engine {
   pos = new THREE.Vector3()
   flying = false
   private grass!: THREE.Group
+  private ride = new THREE.Matrix4()
   private reflYaw = 9; private reflPitch = 9
   private takeoff = new THREE.Vector3()
   collider = new FleetCollider()
   /** 乗っている船（甲板を歩いているとき） */
   ship: Ship | null = null
   private takeoffShip: Ship | null = null
+  /** 並んで飛んでいる船（航行中の甲板から飛び立ったとき）。船の移動に付いていく */
+  private escort: Ship | null = null
+  /** 乗っている船の傾き。甲板の上では船の床を水平として扱う */
+  private tilt = new THREE.Quaternion()
+  private baked = 0; private bakedFold = 0
   note = ''; private noteT = 0
   yaw = 0; pitch = 0; inTram = false; local = new THREE.Vector3()
   preset = 'golden'
@@ -109,7 +116,7 @@ export class Engine {
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { flying: boolean; inTram: boolean; near: boolean; note: string; place: string; preset: string; fps: number }) => void = () => {}
+  onState: (s: { flying: boolean; inTram: boolean; near: boolean; note: string; trip: string; depart: string; place: string; preset: string; fps: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -145,7 +152,7 @@ export class Engine {
     const details = makeDetails(list, lamps)
     s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
-    this.fleet = new Fleet(glow)
+    this.fleet = new Fleet()
     s.add(this.fleet.group)
     for (const ship of this.fleet.ships) { progress('船体の当たり判定を計算中', 0.7); await next(); this.collider.add(ship) }
     progress('人と車を配置中', 0.8); await next()
@@ -193,6 +200,7 @@ export class Engine {
     this.scene.environment = this.envRT.texture
     this.scene.environmentIntensity = p.env
     this.fleet.bake(this.r, U.uSunDir.value)
+    this.setSpace()
   }
 
   go(i: number) {
@@ -200,7 +208,8 @@ export class Engine {
     if (!v) return
     this.inTram = !!v.tram
     this.flying = !!v.alt
-    this.ship = null
+    this.ship = this.escort = null
+    this.tilt.identity()
     this.tick = 0
     this.tYaw = this.yaw = v.yaw; this.tPitch = this.pitch = v.pitch
     this.tFov = this.cam.fov = v.fov
@@ -215,6 +224,31 @@ export class Engine {
     const { exportShip } = await import('./ships/export')
     return { file: `${c.file}.glb`, data: await exportShip(c.ship, c.file) }
   }
+  /** 甲板の上では pos は停泊時の船に固定した座標。これは実際の位置 */
+  private worldPos() { return this.ship ? this.pos.clone().applyMatrix4(this.ship.delta) : this.pos }
+  private flightOf(s: Ship | null) { return this.fleet.flights.find(f => f.ship === s) }
+  /** R で出航する船: 乗っている船、なければ一番近い船 */
+  private nextTrip(): Flight | undefined {
+    if (this.ship) { const f = this.flightOf(this.ship); return f?.phase === 'dock' ? f : undefined }
+    const p = this.worldPos()
+    return this.fleet.flights.filter(f => f.phase === 'dock').sort((a, b) => a.ship.group.position.distanceTo(p) - b.ship.group.position.distanceTo(p))[0]
+  }
+  depart() {
+    const f = this.nextTrip()
+    if (!f) return
+    f.start()
+    this.say(`${f.ship.name} が出航します`)
+  }
+  /** 高度に合わせて、描画距離・環境光・周回中の地表の位置を変える */
+  private setSpace() {
+    const y = this.cam.position.y, k = THREE.MathUtils.smoothstep(y, 18000, 75000)
+    const away = this.fleet.flights.some(f => f.phase !== 'dock') && this.r.capabilities.reversedDepthBuffer
+    const far = away || y > 25000 ? 400000 : 70000
+    if (far !== this.cam.far) { this.cam.far = far; this.cam.updateProjectionMatrix() }
+    this.scene.environmentIntensity = PRESETS[this.preset]!.env * (1 - 0.55 * k)
+    const f = this.flightOf(this.ship ?? this.escort)
+    U.uOrb.value.set(f ? f.dir.x * f.orbit : 0, f ? f.dir.z * f.orbit : 0)
+  }
   nearTram() { return !this.inTram && !this.flying && !this.ship && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60 }
   toggleFly() {
     if (!this.flying) {
@@ -226,6 +260,8 @@ export class Engine {
         const up = this.collider.probe(this.pos.clone().setY(this.pos.y + 1.7), UP, 30)
         this.pos.y += up ? Math.max(1, Math.min(13, up.t / 2)) : 13
       }
+      this.escort = this.ship?.away ? this.ship : null
+      if (this.ship) this.pos.applyMatrix4(this.ship.delta)
       this.ship = null
       this.flying = true
       this.vel.set(0, 14, 0)
@@ -233,17 +269,20 @@ export class Engine {
     }
     // 真下が船なら甲板へ。急斜面しかなければ降りずに飛び続ける
     const deck = this.deckBelow()
+    if (!deck && this.pos.y > 15000 && this.escort) { this.say('船の真上で降りてください'); return }
     if (deck === 'steep') { this.say('ここは傾きが急で降りられません'); return }
     if (deck) {
       this.flying = false
       this.ship = deck.ship
       this.pos.copy(deck.p)
+      this.escort = null
       this.vel.set(0, 0, 0)
       this.vy = 0
       return
     }
     // 着地: 歩ける場所の上空なら真下へ、海や船の上なら離陸地点へ戻る
     this.flying = false
+    this.escort = null
     this.vel.set(0, 0, 0)
     this.vy = 0
     const p = { x: this.pos.x, z: this.pos.z }
@@ -254,17 +293,19 @@ export class Engine {
   private say(t: string) { this.note = t; this.noteT = 3; this.emit() }
   /** 真下（急なら周囲 60m まで）で立てる甲板を探す */
   private deckBelow() {
-    const p = new THREE.Vector3()
+    const p = new THREE.Vector3(), E = this.escort ?? undefined
+    const me = E ? this.pos.clone().applyMatrix4(E.deltaInv) : this.pos // 並んで飛んでいる間は船に固定した座標で探す
     let steep = false
     for (let i = 0; i < 25; i++) {
       const r = i ? 12 * Math.ceil(i / 5) : 0, a = i * 2.4
-      p.set(this.pos.x + Math.cos(a) * r, this.pos.y + 1, this.pos.z + Math.sin(a) * r)
-      const h = this.collider.probe(p, DOWN, 9000)
-      if (!h || h.y < Math.max(2, height(p.x, p.z))) { if (!i) return null; continue }
+      p.set(me.x + Math.cos(a) * r, me.y + 1, me.z + Math.sin(a) * r)
+      const h = this.collider.probe(p, DOWN, 9000, E)
+      if (!h || (!E && h.y < Math.max(2, height(p.x, p.z)))) { if (!i) return null; continue }
       if (h.n.y < 0.75) { steep = true; continue }
       // 立つ空間があるか
       const s = new THREE.Vector3(p.x, h.y, p.z)
-      if (this.collider.probe(s.clone().setY(h.y + 0.3), UP, 3, h.ship)) { steep = true; continue }
+      if (!E) s.applyMatrix4(h.ship.deltaInv)
+      if (this.collider.probe(s.clone().setY(s.y + 0.3), UP, 3, h.ship)) { steep = true; continue }
       return { ship: h.ship, p: s }
     }
     return steep ? 'steep' as const : null
@@ -312,16 +353,32 @@ export class Engine {
     const sp = run ? (boost ? 2000 : 400) : 80, cp = Math.cos(this.pitch), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
     const want = new THREE.Vector3(-sy * cp * f + cy * st, Math.sin(this.pitch) * f + up, -cy * cp * f - sy * st)
     if (want.lengthSq() > 1) want.normalize()
+    want.applyQuaternion(this.tilt)
     this.vel.lerp(want.multiplyScalar(sp), 1 - Math.exp(-dt * 3.5))
     // 船体に当たったら止まる（斜めなら沿って滑る）。速度も実際の移動に合わせる
-    const to = this.pos.clone().addScaledVector(this.vel, dt), hit = this.collider.move(this.pos, to, 12)
-    if (hit.distanceToSquared(to) > 1e-4) this.vel.copy(hit).sub(this.pos).divideScalar(dt)
+    const E = this.escort, at = this.pos.clone()
+    if (E) at.applyMatrix4(this.ride)
+    const to = at.clone().addScaledVector(this.vel, dt), hit = this.collider.move(this.pos, to, 12)
+    if (hit.distanceToSquared(to) > 1e-4) this.vel.copy(hit).sub(at).divideScalar(dt)
+    if (E) {
+      // 高空では船から離れすぎないように留める。低空で離れたら自由になる
+      const c = E.group.position, lim = E.radius * E.scale * 2.2, d = hit.distanceTo(c)
+      if (!E.away || (d > lim && hit.y < 15000)) this.escort = null
+      else if (d > lim) hit.sub(c).multiplyScalar(lim / d).add(c)
+    }
     this.pos.copy(hit)
-    this.pos.x = clamp(this.pos.x, -34000, 24000)
-    this.pos.z = clamp(this.pos.z, -24000, 46000)
-    this.pos.y = clamp(this.pos.y, Math.max(0.5, walkHeight(this.pos.x, this.pos.z)), 22000)
+    if (!this.escort) {
+      this.pos.x = clamp(this.pos.x, -34000, 24000)
+      this.pos.z = clamp(this.pos.z, -24000, 46000)
+      this.pos.y = clamp(this.pos.y, Math.max(0.5, walkHeight(this.pos.x, this.pos.z)), 22000)
+    }
     this.cam.position.set(this.pos.x, this.pos.y + 1.68, this.pos.z)
+    this.look()
+  }
+  /** 視線の向き。乗っている（並んで飛んでいる）船が傾けば一緒に傾く */
+  private look() {
     this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+    this.cam.quaternion.premultiply(this.tilt)
   }
   toggleTram() {
     if (this.inTram) {
@@ -345,6 +402,7 @@ export class Engine {
       if (e.code === 'KeyT') { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
       if (e.code === 'KeyE' && (this.inTram || this.nearTram())) this.toggleTram()
       if (e.code === 'KeyF') this.toggleFly()
+      if (e.code === 'KeyR') this.depart()
       if (e.code === 'KeyC') this.cine = !this.cine
       if (e.code === 'KeyM') this.audio.toggle()
     })
@@ -402,8 +460,8 @@ export class Engine {
       this.walkDeck(dt)
       this.stepAcc += speed * dt
       if (this.stepAcc > (run ? 2.1 : 1.25)) { this.stepAcc = 0; this.audio.step(false) }
-      this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z)
-      this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+      this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z).applyMatrix4(this.ship.delta)
+      this.look()
     } else if (!this.flying) {
       const ox = this.pos.x, oz = this.pos.z
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
@@ -428,8 +486,16 @@ export class Engine {
     this.tram.update(dt)
     this.life.update(this.time, dt)
     this.crossing.update(this.time)
-    this.fleet.update(this.time)
+    const E = this.escort, before = E && E.deltaInv.clone()
+    this.fleet.update(this.time, dt)
+    for (const f of this.fleet.flights) this.collider.sync(f.ship)
+    if (E && before) this.ride.copy(E.delta).multiply(before)
+    const on = this.ship ?? this.escort
+    if (on) this.tilt.setFromRotationMatrix(on.delta)
+    else if (this.tilt.w < 1) this.tilt.slerp(new THREE.Quaternion(), 1 - Math.exp(-dt * 2))
     this.move(dt)
+    this.setSpace()
+    this.rebake()
     // 近景の影はカメラ周辺だけに落とす（テクセル単位でスナップ）
     const c = this.cam.position, d = U.uSunDir.value
     const fx = -Math.sin(this.yaw) * 55, fz = -Math.cos(this.yaw) * 55, q = 190 / 2048 * 8
@@ -442,7 +508,7 @@ export class Engine {
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
     this.r.shadowMap.needsUpdate = first || this.tick % 2 === 1
-    if (first || this.tick % 2 === 0 || turn > 0.035) {
+    if (c.y < 25000 && (first || this.tick % 2 === 0 || turn > 0.035)) {
       this.refl.render(this.r, this.scene, this.cam, c.y > 5.2 ? 4.02 : 0)
       this.reflYaw = this.yaw; this.reflPitch = this.pitch
     }
@@ -452,17 +518,28 @@ export class Engine {
     this.composer.render(dt)
   }
 
+  /** 航行中の船の自己影は、傾きか脚が変わったときだけ焼き直す */
+  private rebake() {
+    for (const { ship } of this.fleet.flights) {
+      const a = ship.group.quaternion.angleTo(new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(ship.home))), f = +(ship.fold >= 0.5)
+      if (Math.abs(a - this.baked) < 0.035 && f === this.bakedFold) continue
+      this.baked = a; this.bakedFold = f
+      ship.bakeShadow(this.r, U.uSunDir.value)
+    }
+  }
+
   place() {
     if (this.inTram) return '高架トラム 石垣臨港線'
     const { x, z } = this.pos, d = z - shore(x)
-    if (this.ship) return `${this.ship.name} 船上　高度 ${Math.round(this.pos.y)} m`
+    const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
+    if (this.ship) return `${this.ship.name} 船上　高度 ${alt(this.worldPos().y)}`
     if (this.flying) {
       let best = coast(x, z) > 0 || this.pos.y > 8000 ? '石垣島上空' : '海上', m = 1
       for (const s of this.fleet.ships) {
         const k = this.pos.distanceTo(s.group.position) / (s.radius * s.scale)
         if (k < m) { m = k; best = s.name }
       }
-      return `${best}　高度 ${Math.round(this.pos.y)} m　${Math.round(this.vel.length())} m/s`
+      return `${best}　高度 ${alt(this.pos.y)}　${Math.round(this.vel.length())} m/s`
     }
     if (z < -3 && this.pos.y > 3.8 && coast(x, z) < 0 && x > -10 && x < 360) return Math.abs(x - PIER.x) > 60 && z < quaySouth(x) - 1 || (Math.abs(x - PIER.x) > PIER.w + 1 && z < quaySouth(x) - 1 && z > -140) ? '離島桟橋' : z > quaySouth(x) - 2 && z > -96 ? '離島ターミナル' : z < PIER.z1 + 20 ? '連絡船発着場' : '連絡船桟橋'
     if (Math.hypot(x + 60, z - 88) < 34) return '730交差点'
@@ -477,8 +554,15 @@ export class Engine {
     return best || '石垣島'
   }
 
+  private trip() {
+    const f = this.flightOf(this.ship ?? this.escort)
+    const on = f && f.phase !== 'dock' ? f : this.fleet.flights.find(q => q.phase !== 'dock')
+    if (!on) return ''
+    const s = Math.max(0, Math.round(on.left)), eta = on.phase === 'out' ? '' : `　帰港まで ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+    return `${on.ship.name}　${on.label()}${eta}`
+  }
   private emit() {
-    this.onState({ note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
+    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
   }
   start() {
     this.last = performance.now()
@@ -505,8 +589,16 @@ export class Engine {
           this.nextPr = Math.min(this.prMax, this.pr + 0.1)
           this.fast = 0
         }
-        const x = this.pos.x, z = this.pos.z, hd = Math.hypot(x - PIER.x, z - PIER.padZ)
-        this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, coast(x, z)) / 90 - Math.max(0, this.pos.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
+        const ears = this.cam.position
+        let roar = 0
+        for (const f of this.fleet.flights) {
+          const q = ears.distanceTo(f.ship.group.position) / (f.ship.radius * f.ship.scale)
+          // 真空では外の音は届かない。甲板に伝わる振動だけ残す
+          roar = Math.max(roar, f.thrust * 2.6 / (1 + q * q * 0.5) * (this.ship === f.ship ? Math.max(0.25, Math.exp(-ears.y / 25000)) : Math.exp(-ears.y / 25000)))
+        }
+        this.audio.engine(roar)
+        const x = ears.x, z = ears.z, hd = Math.hypot(x - PIER.x, z - PIER.padZ)
+        this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, coast(x, z)) / 90 - Math.max(0, ears.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
         this.noteT = Math.max(0, this.noteT - 1)
         if (!this.noteT) this.note = ''
         this.emit()

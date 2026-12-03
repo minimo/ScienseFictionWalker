@@ -1,8 +1,9 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { patch, type GlowField } from '../atmosphere'
+import { GlowField, patch } from '../atmosphere'
 import { M4, glowMat, instanced } from '../city'
 import { lerp, rng } from '../world'
+import { legPose, type LegRig } from './rig'
 
 export type V3 = [number, number, number]
 /** [軸位置, 幅, 上高, 下高, 中心A, 中心B, 超楕円指数] */
@@ -158,7 +159,13 @@ const VERT_OP = `{ vec4 o4=vec4(transformed,1.);
 #ifdef USE_INSTANCING
 o4=instanceMatrix*o4;
 #endif
-vOP=(uShip*modelMatrix*o4).xyz; }`
+vOP=o4.xyz; }`
+
+type Tag = 'main' | 'thr' | 'leg' | 'beam'
+const q4 = new THREE.Matrix4()
+/** 可動部: 頂点ごとの部品番号で姿勢行列を選ぶ */
+const rigPars = (n: number) => `attribute float part; uniform mat4 uPose[${n}];`
+const RIG_POS = 'transformed=(uPose[int(part+.5)]*vec4(transformed,1.)).xyz;'
 
 const noWin = (g: THREE.BufferGeometry) => {
   const uv = g.attributes.uv!
@@ -188,7 +195,7 @@ export class Ship {
   r: () => number
   private dark: THREE.BufferGeometry[] = []
   private white: THREE.BufferGeometry[] = []
-  private glows = new Map<string, { c: number; p: number; g: THREE.BufferGeometry[] }>()
+  private glows = new Map<string, { c: number; p: number; g: THREE.BufferGeometry[]; thr: boolean }>()
   private nur: THREE.Matrix4[][] = [[], [], [], []]
   private additive: THREE.Object3D[] = []
   /** 光柱などの演出用メッシュか */
@@ -199,7 +206,7 @@ export class Ship {
   /** 距離に応じて機械部品の詳細度を切り替える。pxRad は 1 ラジアンあたりの画素数 */
   updateLod(cam: THREE.Vector3, pxRad: number) {
     if (this.worldBox.isEmpty()) this.worldBox.setFromObject(this.group)
-    const d = Math.max(1, this.worldBox.distanceToPoint(cam)), k = (this.scale * pxRad) / d
+    const d = Math.max(1, this.worldBox.distanceToPoint(this.away ? cam.clone().applyMatrix4(this.deltaInv) : cam)), k = (this.scale * pxRad) / d
     for (const o of this.inner) o.visible = d < 4500
     for (const l of this.lods) {
       // 画面上で約 14px を下回るものは簡易形状
@@ -211,10 +218,68 @@ export class Ship {
   }
   /** 反射では省略する小物 */
   small: THREE.Object3D[] = []
-  halos: [V3, number, number, number, number][] = []
+  halos: [V3, number, number, number, number, Tag][] = []
+  // ---- 出航する船だけの仕組み ----
+  /** 脚の格納・機関の出力・噴流を持つ船か */
+  flight = false
+  /** 停泊位置から離れているか */
+  away = false
+  /** 停泊時の姿勢からの移動量（ワールド座標）とその逆 */
+  delta = new THREE.Matrix4(); deltaInv = new THREE.Matrix4()
+  home = new THREE.Matrix4()
+  fx = { uBeam: { value: 1 }, uDrop: { value: 0 }, uThr: { value: 0 } }
+  private tag: Tag = 'main'
+  private fields: Partial<Record<Tag, GlowField>> = {}
+  private thrMats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] = []
+  private plumes: THREE.Mesh[] = []
+  private rig: { g: THREE.BufferGeometry; c?: number; p?: number; tag?: Tag }[] = []
+  private poses: THREE.Matrix4[] = []
+  private legs: LegRig[] = []
+  private fans: { i: number; m: THREE.Matrix4; inv: THREE.Matrix4; sp: number }[] = []
+  private rigMeshes: THREE.Mesh[] = []
+  fold = 0; private fanA = 0
+  /** 可動部品として登録する。i は姿勢行列の番号 */
+  private move(i: number, g: THREE.BufferGeometry, c?: number, p?: number, tag?: Tag) {
+    indexed(g).setAttribute('part', new THREE.BufferAttribute(new Float32Array(g.attributes.position!.count).fill(i), 1))
+    this.rig.push({ g, c, p, tag })
+  }
+  /** 脚の格納 0（接地）〜 1（格納） */
+  setFold(k: number) {
+    if (k === this.fold) return
+    this.fold = k
+    for (const l of this.legs) legPose(l, k, this.poses)
+    const h = this.fields.leg
+    if (h) h.gain.value = Math.max(0, 1 - k * 8)
+  }
+  /** 機関の出力 0（停止）〜 1（全開）。ファンは dt だけ進める */
+  setThrust(t: number, dt: number) {
+    this.fx.uThr.value = t
+    for (const { m, base } of this.thrMats) m.color.copy(base).multiplyScalar(0.3 + 1.5 * t)
+    if (this.fields.thr) this.fields.thr.gain.value = 0.25 + 2.2 * t
+    for (const p of this.plumes) p.visible = t > 0.02
+    this.fanA += dt * (0.05 + t * 1.6)
+    const r = new THREE.Matrix4()
+    for (const f of this.fans) this.poses[f.i]!.copy(f.m).multiply(r.makeRotationZ(this.fanA * f.sp)).multiply(f.inv)
+  }
+  /** 船底の光柱。drop は海面まで伸ばす長さ(m) */
+  setBeam(gain: number, drop: number) {
+    this.fx.uBeam.value = gain; this.fx.uDrop.value = drop / this.scale
+    const b = this.fields.beam
+    if (b) { b.gain.value = gain; b.points.position.y = -drop / this.scale }
+  }
+  /** 停泊位置から (dx, dy, dz) 動かし、船首を pitch だけ上げる */
+  pose(dx: number, dy: number, dz: number, pitch: number) {
+    const g = this.group, q = new THREE.Vector3().setFromMatrixPosition(this.home)
+    g.position.set(q.x + dx, q.y + dy, q.z + dz)
+    g.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.ry).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pitch))
+    g.updateMatrixWorld(true)
+    this.delta.copy(g.matrixWorld).multiply(q4.copy(this.home).invert())
+    this.deltaInv.copy(this.delta).invert()
+    this.away = dx !== 0 || dy !== 0 || dz !== 0 || pitch !== 0
+  }
+  private ry = 0
   su = {
     uShMap: { value: null as THREE.Texture | null }, uShMat: { value: new THREE.Matrix4() }, uShBias: { value: 0.004 },
-    uShip: { value: new THREE.Matrix4() },
     /** 船の拡大率。窓や外板の割付を実寸に保つために使う */
     uS: { value: 1 }, uRev: { value: 0 },
     uWarm: { value: new THREE.Color(0xffa45a) }, uWin: { value: 0.1 },
@@ -239,7 +304,7 @@ export class Ship {
         uUnder: { value: new THREE.Color(o.under ?? 0xff9a50).multiplyScalar(o.underI ?? 0) },
         uBand: { value: new THREE.Vector2(band[0], band[1]) }, uBandC: { value: new THREE.Color(band[2]) }, uDirt: { value: o.dirt ?? 1 }, uPorts: { value: o.windows === false ? 0 : 1 },
       },
-      vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying vec3 vON; varying vec2 vPU; uniform mat4 uShip;',
+      vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying vec3 vON; varying vec2 vPU;',
       vert: VERT_OP + 'vHot=hot; vPU=uv; vON=normal;',
       fragPars: /* glsl */ `${SHADOW_GLSL}
         varying float vHot; varying vec3 vON; varying vec2 vPU; uniform vec4 uCA[8]; uniform vec3 uCB[8]; uniform vec3 uTrim,uUnder,uBandC; uniform float uPanel,uDirt,uPorts;
@@ -302,10 +367,13 @@ export class Ship {
 
   /** 機械部: 窓明かりと細かな面割りを持つ暗色金属 */
   /** fade: 高度とともに空へ溶ける版（軌道塔用） */
-  private makeDark(fade = false) {
+  private makeDark(fade = false, rig = 0) {
     return patch(new THREE.MeshStandardMaterial({ color: 0x2b2e34, roughness: 0.5, metalness: 0.55, side: fade ? THREE.FrontSide : THREE.DoubleSide, transparent: fade }), {
-    key: fade ? 'shipdark-fade' : 'shipdark', direct: 'shipShadow()', uniforms: this.su,
-    vertPars: 'attribute float hot; varying float vHot; varying vec3 vOP; varying float vNoW; uniform mat4 uShip;', vert: VERT_OP + 'vHot=hot; vNoW=step(uv.x,-5.);',
+    key: fade ? 'shipdark-fade' : `shipdark${rig}`, direct: 'shipShadow()', uniforms: { ...this.su, uPose: { value: this.poses } },
+    vertPars: `attribute float hot; varying float vHot; varying vec3 vOP; varying float vNoW; ${rig ? rigPars(rig) : ''}`,
+    vertPre: rig ? RIG_POS + 'vNormal=normalize(normalMatrix*(mat3(uPose[int(part+.5)])*objectNormal));' : '',
+    // 可動部の模様と影は停泊時の位置で決める（動かしても表面で滑らない）
+    vert: (rig ? 'vOP=position;' : VERT_OP) + 'vHot=hot; vNoW=step(uv.x,-5.);',
     fragPars: `${SHADOW_GLSL} uniform sampler2D uNoise; uniform vec3 uWarm; uniform float uWin; varying float vNoW,vHot; vec3 dE; float dR;`,
     color: /* glsl */ `{
       vec3 fn=abs(normalize(cross(dFdx(vOP),dFdy(vOP)))); vec2 q=(fn.y>.6?vOP.xz:(fn.x>fn.z?vOP.zy:vOP.xy))*uS;
@@ -416,12 +484,14 @@ export class Ship {
     ;(white ? this.white : this.dark).push(new THREE.SphereGeometry(r, 28, 20).translate(x, y, z))
   }
   glow(g: THREE.BufferGeometry, c: number, p: number) {
-    const k = `${c}_${p}`
-    if (!this.glows.has(k)) this.glows.set(k, { c, p, g: [] })
+    const thr = this.tag === 'thr', k = `${c}_${p}_${thr}`
+    if (!this.glows.has(k)) this.glows.set(k, { c, p, g: [], thr })
     this.glows.get(k)!.g.push(g)
   }
   glowBox(x: number, y: number, z: number, w: number, h: number, d: number, c: number, p: number) { this.glow(new THREE.BoxGeometry(w, h, d).translate(x, y, z), c, p) }
-  halo(p: V3, c: number, size: number, power: number, blink = 0) { this.halos.push([p, c, size, power, blink]) }
+  halo(p: V3, c: number, size: number, power: number, blink = 0) { this.halos.push([p, c, size, power, blink, this.tag]) }
+  /** f の中で作る発光を、機関の出力に連動させる（出航する船のみ） */
+  thrust(f: () => void) { const t = this.tag; if (this.flight) this.tag = 'thr'; f(); this.tag = t }
   antenna(x: number, y: number, z: number, h: number) {
     this.cyl([x, y, z], [x, y + h * 0.4, z], h * 0.014, h * 0.011, false, 6)
     this.cyl([x, y + h * 0.4, z], [x, y + h, z], h * 0.006, h * 0.003, false, 5)
@@ -462,6 +532,7 @@ export class Ship {
   /** 乱数列だけ進めて形状は捨てる（撤去した構造の後に続く部品の配置を変えないため） */
   discard(f: () => void) {
     const d = this.dark.length, w = this.white.length, h = this.halos.length, n = this.nur.map(l => l.length)
+    const rg = this.rig.length, ps = this.poses.length, lg = this.legs.length
     const gl = new Map([...this.glows].map(([k, v]) => [k, v.g.length]))
     f()
     this.white.length = w
@@ -469,6 +540,7 @@ export class Ship {
     this.nur.forEach((l, i) => (l.length = n[i]!))
     this.dark.length = d
     this.halos.length = h
+    this.rig.length = rg; this.poses.length = ps; this.legs.length = lg
   }
   /** 艦橋状の積層構造 */
   citadel(x: number, y: number, z: number, w: number, h: number, d: number, n = 46) {
@@ -514,7 +586,8 @@ export class Ship {
     }
   }
   /** 推進リング。dir はリングの向き（法線） */
-  engine(p: V3, r: number, dir: V3, c: number, o: { power?: number; depth?: number; funnel?: boolean; white?: boolean; ring?: number; skin?: HullOpt } = {}) {
+  engine(p: V3, r: number, dir: V3, c: number, o: { power?: number; depth?: number; funnel?: boolean; white?: boolean; ring?: number; skin?: HullOpt } = {}) { this.thrust(() => this.engine_(p, r, dir, c, o)) }
+  private engine_(p: V3, r: number, dir: V3, c: number, o: { power?: number; depth?: number; funnel?: boolean; white?: boolean; ring?: number; skin?: HullOpt }) {
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...dir).normalize())
     const m = new THREE.Matrix4().compose(new THREE.Vector3(...p), q, new THREE.Vector3(1, 1, 1))
     this.heat(p, dir, r, o.depth ?? r * 1.4)
@@ -534,10 +607,18 @@ export class Ship {
     this.glow(lathe([[0.975, 0.0], [0.9, -0.1], [0.83 - (o.ring ?? 0), -0.19]], 96), c, pw)
     this.glow(new THREE.TorusGeometry(r * 0.56, r * 0.014, 6, 72).translate(0, 0, -r * 0.4).applyMatrix4(m), c, pw * 0.7)
     const blades = r * this.scale > 60 ? 72 : 36
+    const fan = this.poses.length
+    if (this.flight) {
+      this.poses.push(new THREE.Matrix4())
+      this.fans.push({ i: fan, m, inv: m.clone().invert(), sp: 50 / r })
+      this.plume(p, dir, r * 0.86, r * 0.86, r * 15, c)
+    }
     for (let i = 0; i < blades; i++) {
       const a = (i / blades) * 6.2832
-      this.dark.push(new THREE.BoxGeometry(r * 0.5, r * 0.35 / blades, r * 0.04).translate(r * 0.55, 0, -r * 0.33).rotateZ(a).applyMatrix4(m))
-      if (o.funnel) this.glow(new THREE.BoxGeometry(r * 0.46, r * 0.5 / blades, r * 0.02).translate(r * 0.56, 0, -r * 0.3).rotateZ(a + 3.14 / blades).applyMatrix4(m), c, pw * 0.8)
+      const blade = new THREE.BoxGeometry(r * 0.5, r * 0.35 / blades, r * 0.04).translate(r * 0.55, 0, -r * 0.33).rotateZ(a).applyMatrix4(m)
+      const lit = o.funnel && new THREE.BoxGeometry(r * 0.46, r * 0.5 / blades, r * 0.02).translate(r * 0.56, 0, -r * 0.3).rotateZ(a + 3.14 / blades).applyMatrix4(m)
+      if (this.flight) { this.move(fan, blade); if (lit) this.move(fan, lit, c, pw * 0.8, 'thr') }
+      else { this.dark.push(blade); if (lit) this.glow(lit, c, pw * 0.8) }
     }
     for (let i = 0; i < 16; i++) {
       const a = this.r() * 6.283, v = new THREE.Vector3(Math.cos(a) * r * 1.17, Math.sin(a) * r * 1.17, -dp * (0.2 + this.r() * 0.2)).applyMatrix4(m)
@@ -548,8 +629,59 @@ export class Ship {
     this.glow(new THREE.RingGeometry(r * 0.3, r * 0.82, 64, 1).translate(0, 0, -r * 0.47).applyMatrix4(m), new THREE.Color(c).multiplyScalar(0.5).getHex(), 0.42)
     this.halo([f.x, f.y, f.z], c, r * 4.2, pw * 0.05)
   }
+  /** 噴流。p から dir へ長さ len。ry, rz は断面の半径（dir が X 軸のとき縦と横） */
+  plume(p: V3, dir: V3, ry: number, rz: number, len: number, c: number) {
+    if (!this.flight) return
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), new THREE.Vector3(...dir).normalize())
+    for (const [k, l, pw] of [[1, 1, 0.5], [0.55, 0.62, 1.5]] as const) {
+      const N = 28, S = 40, pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = []
+      for (let i = 0; i <= N; i++) for (let j = 0; j <= S; j++) {
+        const t = i / N, a = (j / S) * Math.PI * 2, w = k * (1 + 0.16 * Math.sin(Math.min(1, t * 4) * Math.PI) - 0.62 * t * t)
+        pos.push(t * len * l, Math.sin(a) * ry * w, Math.cos(a) * rz * w); nor.push(0, Math.sin(a) / ry, Math.cos(a) / rz); uv.push(j / S, t)
+      }
+      for (let i = 0; i < N; i++) for (let j = 0; j < S; j++) { const a = i * (S + 1) + j; idx.push(a, a + 1, a + S + 1, a + 1, a + S + 2, a + S + 1) }
+      const g = new THREE.BufferGeometry().setIndex(idx)
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+      g.normalizeNormals()
+      g.applyQuaternion(q).translate(...p)
+      const ax = new THREE.Vector3(...dir).normalize().multiplyScalar(len * l)
+      const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(c).lerp(new THREE.Color(0xffffff), k < 1 ? 0.45 : 0.1).multiplyScalar(pw), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), {
+        key: 'plume', additive: true, uniforms: { uThr: this.fx.uThr, uAx: { value: ax } },
+        vertPars: 'uniform float uThr; uniform vec3 uAx; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+        // 出力が低いほど短い
+        vertPre: 'transformed-=uAx*uv.y*(1.-mix(.12,1.,uThr));',
+        vert: 'vBU=uv; vBN=mat3(modelMatrix)*normal; vBV=cameraPosition-vWP;',
+        fragPars: 'uniform float uThr; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+        color: `float bf=min(1.,abs(dot(normalize(vBN),normalize(vBV)))), s=clamp(vBU.y,0.,1.);
+          float fl=.75+.5*vn(vec2(vBU.x*14.,s*9.-uTime*7.))*(.6+.4*vn(vec2(s*30.-uTime*23.,3.)));
+          float dia=1.+.5*pow(.5+.5*cos(s*44.),6.)*(1.-s);
+          diffuseColor.rgb*=pow(bf,1.6)*pow(max(1.-s,0.),1.8)*smoothstep(0.,.015,s)*fl*dia*uThr*(.4+.6*uThr);`,
+      })
+      const o = new THREE.Mesh(g, m)
+      o.renderOrder = 6; o.visible = false
+      this.additive.push(o); this.plumes.push(o); this.group.add(o)
+    }
+  }
   /** 着水脚 */
   leg(a: V3, k: V3, f: V3, r: number, white = false) {
+    if (!this.flight) { this.leg_(a, k, f, r, white); return }
+    // 作った部品を関節ごとに分けて可動部へ移す: 0 腿, 1 脛, 2 接地盤, 3 張出し, 4-5 支柱
+    const base = this.poses.length, t = this.tag
+    for (let i = 0; i < 6; i++) this.poses.push(new THREE.Matrix4())
+    this.tag = 'leg'
+    const d = this.dark.length, n = this.nur.map(l => l.length)
+    this.legPart = (i, g, c, p) => this.move(base + i, g, c, p, 'leg')
+    this.leg_(a, k, f, r, false)
+    this.legPart = null
+    this.nur.forEach((l, i) => { for (const m of l.splice(n[i]!)) this.move(base, greebleKits()[i]!.clone().applyMatrix4(m)) })
+    this.dark.length = d
+    this.tag = t
+    this.legs.push({ base, a, k, f, r, a1: [...a], f1: [...f] })
+  }
+  private legPart: ((i: number, g: THREE.BufferGeometry, c?: number, p?: number) => void) | null = null
+  /** 直前に dark へ積んだ n 個を関節 i に移す */
+  private toLeg(i: number, n = 1) { if (this.legPart) for (const g of this.dark.splice(this.dark.length - n)) this.legPart(i, g) }
+  private leg_(a: V3, k: V3, f: V3, r: number, white = false) {
     const seg = (p: V3, q: V3, r0: number, r1: number, w: boolean) => {
       const P = new THREE.Vector3(...p), Q = new THREE.Vector3(...q), d = Q.clone().sub(P), L = d.length()
       const l = new Loft([[0, r0 * 1.5, r0 * 0.8, r0 * 0.8, 0, 0, 3.4], [L * 0.2, r0 * 2.3, r0 * 1.15, r0 * 1.15, 0, 0, 3.6], [L * 0.7, r1 * 2.0, r1 * 1.05, r1 * 1.05, 0, 0, 3.6], [L, r1 * 1.5, r1 * 0.8, r1 * 0.8, 0, 0, 3.4]], 'y')
@@ -558,13 +690,13 @@ export class Ship {
       if (!w) noWin(g)
       ;(w ? this.white : this.dark).push(g)
     }
-    seg(a, k, r * 1.25, r, white)
-    seg(k, f, r * 0.95, r * 0.65, false)
-    this.cyl([k[0], k[1], k[2] - r * 1.5], [k[0], k[1], k[2] + r * 1.5], r * 0.95, r * 0.95, false, 24)
+    seg(a, k, r * 1.25, r, white); this.toLeg(0)
+    seg(k, f, r * 0.95, r * 0.65, false); this.toLeg(1)
+    this.cyl([k[0], k[1], k[2] - r * 1.5], [k[0], k[1], k[2] + r * 1.5], r * 0.95, r * 0.95, false, 24); this.toLeg(0)
     for (const s of [-1, 1]) {
       const o = r * 0.8 * s
-      this.cyl([a[0] + o, a[1], a[2] + o], [lerp(k[0], f[0], 0.35) + o, lerp(k[1], f[1], 0.35), lerp(k[2], f[2], 0.35) + o], r * 0.22)
-      this.cyl([k[0] + o, k[1], k[2] - o], [f[0] + o * 1.6, f[1] + r * 0.5, f[2] - o * 1.6], r * 0.17)
+      this.cyl([a[0] + o, a[1], a[2] + o], [lerp(k[0], f[0], 0.35) + o, lerp(k[1], f[1], 0.35), lerp(k[2], f[2], 0.35) + o], r * 0.22); this.toLeg(s < 0 ? 4 : 5)
+      this.cyl([k[0] + o, k[1], k[2] - o], [f[0] + o * 1.6, f[1] + r * 0.5, f[2] - o * 1.6], r * 0.17); this.toLeg(1)
     }
     for (let i = 0; i < 8; i++) {
       const t = this.r()
@@ -572,14 +704,15 @@ export class Ship {
     }
     // 接地パッド
     const pad = new THREE.CylinderGeometry(r * 1.5, r * 2.3, r * 0.7, 10).translate(f[0], f[1], f[2])
-    this.dark.push(noWin(pad))
+    this.dark.push(noWin(pad)); this.toLeg(2)
     for (let i = 0; i < 5; i++) {
       const an = i / 5 * 6.283 + 0.4
-      this.box(f[0] + Math.cos(an) * r * 2.6, f[1] - r * 0.1, f[2] + Math.sin(an) * r * 2.6, r * 2.8, r * 0.3, r * 0.8, [0, -an, 0])
+      this.box(f[0] + Math.cos(an) * r * 2.6, f[1] - r * 0.1, f[2] + Math.sin(an) * r * 2.6, r * 2.8, r * 0.3, r * 0.8, [0, -an, 0]); this.toLeg(3)
       if (i % 2 === 0) {
         for (let k = 0; k < 7; k++) {
           const q = r * (1.9 + k * 0.33)
-          this.glowBox(f[0] + Math.cos(an) * q, f[1] + r * 0.16, f[2] + Math.sin(an) * q, r * 0.1, r * 0.05, r * 0.1, 0xffa050, 9)
+          if (this.legPart) this.legPart(3, new THREE.BoxGeometry(r * 0.1, r * 0.05, r * 0.1).translate(f[0] + Math.cos(an) * q, f[1] + r * 0.16, f[2] + Math.sin(an) * q), 0xffa050, 9)
+          else this.glowBox(f[0] + Math.cos(an) * q, f[1] + r * 0.16, f[2] + Math.sin(an) * q, r * 0.1, r * 0.05, r * 0.1, 0xffa050, 9)
         }
         this.halo([f[0] + Math.cos(an) * r * 3, f[1] + r * 0.4, f[2] + Math.sin(an) * r * 3], 0xffa050, r * 3.4, 0.6)
       }
@@ -595,23 +728,26 @@ export class Ship {
   beam(x: number, y: number, z: number, y2: number, r: number, c: number, p = 0.5) {
     const g = new THREE.CylinderGeometry(r * 0.7, r * 1.25, y - y2, 20, 1, true).translate(x, (y + y2) / 2, z)
     const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(p), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), {
-      key: 'beam', additive: true, vertPars: 'varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+      key: 'beam', additive: true, uniforms: { uBeam: this.fx.uBeam, uDrop: this.fx.uDrop }, vertPre: 'transformed.y-=uDrop*(1.-uv.y);', vertPars: 'uniform float uDrop; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
       vert: 'vBU=uv; vBN=normalize(mat3(modelMatrix)*normal); vBV=normalize(cameraPosition-vWP);',
-      fragPars: 'varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
-      color: 'float bf=abs(dot(normalize(vBN),normalize(vBV))); diffuseColor.rgb*=pow(bf,2.5)*(.35+.65*vBU.y)*(.8+.2*sin(vBU.y*40.+uTime*3.));',
+      fragPars: 'uniform float uBeam; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+      color: 'float bf=abs(dot(normalize(vBN),normalize(vBV))); diffuseColor.rgb*=uBeam*pow(bf,2.5)*(.35+.65*vBU.y)*(.8+.2*sin(vBU.y*40.+uTime*3.));',
     })
     const o = new THREE.Mesh(g, m)
     o.renderOrder = 5
+    o.frustumCulled = !this.flight
     this.additive.push(o)
     this.group.add(o)
+    if (this.flight) this.tag = 'beam'
     this.halo([x, y2 + 2, z], c, r * 9, p * 0.8)
+    this.tag = 'main'
     this.glow(new THREE.CylinderGeometry(r * 0.7, r * 0.7, 1.5, 20).translate(x, y, z), c, 5)
   }
 
   finish() {
     const clean = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map((g) => {
       const q = indexed(g)
-      for (const k of Object.keys(q.attributes)) if (!['position', 'normal', 'uv'].includes(k)) q.deleteAttribute(k)
+      for (const k of Object.keys(q.attributes)) if (!['position', 'normal', 'uv', 'part'].includes(k)) q.deleteAttribute(k)
       return q
     }))
     if (this.dark.length) this.group.add(new THREE.Mesh(clean(this.dark), this.darkMat))
@@ -620,9 +756,11 @@ export class Ship {
       for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) + p.getZ(i), p.getY(i) * 0.08)
       this.group.add(new THREE.Mesh(g, this.whiteMat))
     }
-    for (const { c, p, g } of this.glows.values()) {
+    for (const { c, p, g, thr } of this.glows.values()) {
+      if (!g.length) continue
       const m = glowMat(c, p)
       m.side = THREE.DoubleSide
+      if (thr) this.addThr(m)
       this.group.add(new THREE.Mesh(clean(g), m))
     }
     if (this.tall.length) {
@@ -645,20 +783,62 @@ export class Ship {
       this.small.push(full, lite)
       this.group.add(full, lite)
     })
-    this.dark = []; this.white = []; this.glows.clear()
+    if (this.rig.length) {
+      const N = this.poses.length, sets = new Map<string, typeof this.rig>()
+      for (const q of this.rig) { const k = `${q.c}_${q.p}_${q.tag}`; sets.set(k, [...(sets.get(k) ?? []), q]) }
+      // 脚とファンは別メッシュにし、脚だけ当たり判定と影から外せるようにする
+      const fans = new Set(this.fans.map(f => f.i)), dark = this.rig.filter(q => q.c === undefined)
+      const add = (l: typeof this.rig, m: THREE.Material, leg: boolean) => {
+        if (!l.length) return
+        const o = new THREE.Mesh(clean(l.map(q => q.g)), m)
+        o.userData.rig = true; o.userData.leg = leg
+        o.frustumCulled = false
+        this.rigMeshes.push(o); this.group.add(o)
+      }
+      const part = (q: { g: THREE.BufferGeometry }) => q.g.attributes.part!.getX(0)
+      const dm = this.makeDark(false, N)
+      add(dark.filter(q => !fans.has(part(q))), dm, true)
+      add(dark.filter(q => fans.has(part(q))), dm, false)
+      sets.forEach((l) => {
+        const { c, p, tag } = l[0]!
+        if (c === undefined) return
+        const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(p!) }), { key: `glow-rig${N}`, uniforms: { uPose: { value: this.poses } }, vertPars: rigPars(N), vertPre: RIG_POS })
+        if (tag === 'thr') this.addThr(m)
+        add(l, m, tag === 'leg')
+      })
+      this.seatLegs()
+    }
+    this.dark = []; this.white = []; this.glows.clear(); this.rig = []
     this.markHot()
     return this
   }
-  place(x: number, y: number, z: number, ry: number, glow?: GlowField) {
+  private addThr(m: THREE.MeshBasicMaterial) { this.thrMats.push({ m, base: m.color.clone() }); m.userData.base = m.color.clone() }
+  /** 格納位置を決める: 接地盤がそのまま船底の蓋になる高さ */
+  private seatLegs() {
+    const rc = new THREE.Raycaster(), solid = this.group.children.filter(o => o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && !o.userData.rig && !this.isEffect(o) && !(o.material instanceof THREE.MeshBasicMaterial))
+    for (const l of this.legs) {
+      const x = l.a[0] + l.r * 1.8, z = Math.sign(l.f[2]) * l.r * 3.6
+      let y = l.a[1]
+      for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        rc.set(new THREE.Vector3(x + dx * l.r * 1.8, -500, z + dz * l.r * 1.8), new THREE.Vector3(0, 1, 0))
+        const h = rc.intersectObjects(solid, false)[0]
+        if (h) y = Math.min(y, h.point.y)
+      }
+      l.f1 = [x, y - l.r * 0.1, z]
+      l.a1 = [l.a[0], Math.max(l.a[1], y + l.r * 5.2), l.a[2]]
+    }
+  }
+  place(x: number, y: number, z: number, ry: number) {
     const g = this.group
     g.position.set(x, y, z); g.rotation.y = ry; g.scale.setScalar(this.scale)
     this.su.uS.value = this.scale
     g.updateMatrixWorld(true)
-    this.su.uShip.value.copy(g.matrixWorld).invert()
-    if (glow) for (const [p, c, s, pw, b] of this.halos) {
-      const v = new THREE.Vector3(...p).applyMatrix4(g.matrixWorld)
-      glow.add(v.x, v.y, v.z, c, s * this.scale, pw, b)
-    }
+    this.ry = ry
+    this.home.copy(g.matrixWorld)
+    // 灯りのにじみは船と一緒に動くよう船ごとに持つ
+    for (const [p, c, s, pw, b, t] of this.halos) (this.fields[t] ??= new GlowField()).add(p[0], p[1], p[2], c, s * this.scale, pw, b)
+    for (const f of Object.values(this.fields)) { const o = f.build(); this.additive.push(o); g.add(o) }
+    if (this.flight) this.setThrust(0, 0)
     return this
   }
   /** 太陽方向からの自己影を焼く（プリセット変更時のみ） */
@@ -678,12 +858,16 @@ export class Ship {
     this.su.uRev.value = r.capabilities.reversedDepthBuffer ? 1 : 0
     const sc = new THREE.Scene(), parent = this.group.parent
     sc.overrideMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+    const vis = this.additive.map(o => o.visible)
     this.additive.forEach(o => (o.visible = false))
+    // 影は停泊時の形で焼くので、格納中の脚は外す
+    this.rigMeshes.forEach(o => (o.visible = !o.userData.leg || this.fold < 0.5))
     sc.add(this.group)
     this.su.uShMap.value = null
     r.setRenderTarget(rt); r.clear(); r.render(sc, cam); r.setRenderTarget(null)
     parent?.add(this.group)
-    this.additive.forEach(o => (o.visible = true))
+    this.additive.forEach((o, i) => (o.visible = vis[i]!))
+    this.rigMeshes.forEach(o => (o.visible = true))
     this.su.uShMap.value = rt.depthTexture
     this.su.uShBias.value = (16 * this.scale) / (R * 4)
     this.su.uShMat.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)

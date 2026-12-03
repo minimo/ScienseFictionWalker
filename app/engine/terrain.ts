@@ -313,6 +313,9 @@ export function makeWater() {
         foam+=smoothstep(.80,.95,texture2D(uNoise,p*vec2(.004,.012)+uTime*vec2(.0008,.003)).b+.12*fn)*.3*smoothstep(-150.,-600.,d);
         col=mix(col,amb*.85+uSunCol*.16,clamp(foam,0.,.9));
         vec3 ins; vec3 ex=fogExt(vWP,ins); col=col*ex+ins*(1.-ex);
+        // 高空では平らな海を、球として描く地球につなぐ（島の礁池の周りだけは残す）
+        float hc=cameraPosition.y;
+        if(hc>7000.){ vec4 pl=planet(-V); float k=max(smoothstep(20000.,60000.,hc)*smoothstep(-1500.,-9000.,d),smoothstep(55000.,95000.,max(abs(p.x),abs(p.y)))*smoothstep(7000.,12000.,hc)); col=mix(col,pl.rgb,k*pl.a); }
         gl_FragColor=vec4(col,1.);
       }`,
   })

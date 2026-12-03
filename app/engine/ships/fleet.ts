@@ -1,6 +1,7 @@
 import * as THREE from 'three'
-import { ATMOS_GLSL, NOISE_GLSL, U, type GlowField } from '../atmosphere'
+import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
+import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
 
 /** マーキング 1 個。box は船体座標（側面投影）の枠 [x0, y0, x1, y1]。文字は枠に収まる大きさへ自動で合わせる */
@@ -227,6 +228,7 @@ export function shipC1() {
 /** 03: 海岸にそびえる垂直船尾の霧中の巨船（約 1700m） */
 export function ship03() {
   const s = new Ship('T-03 モノリス', 303, 1120, 5)
+  s.flight = true
   s.su.uWarm.value.set(0xffb070); s.su.uWin.value = 0.13
   const body = new Loft([
     [-640, 300, 60, 300, 0, 360, 6], [-622, 330, 80, 330, 0, 360, 6], [-600, 318, 84, 336, 0, 354, 5], [-540, 300, 92, 338, 0, 342, 4.4], [-420, 300, 96, 320, 0, 334, 4], [-250, 296, 100, 250, 0, 326, 3.4],
@@ -245,13 +247,14 @@ export function ship03() {
   s.heat([-640, 215, 0], [-1, 0, 0], 185, 20)
   for (const z of [-78, 78]) {
     s.box(-634, 235, z, 24, 360, 64)
-    for (const o of [-20, -8, 5, 18]) {
+    s.plume([-648, 235, z], [-1, 0, 0], 128, 24, 620, 0xff9a48)
+    s.thrust(() => { for (const o of [-20, -8, 5, 18]) {
       s.glowBox(-647, 235, z + o, 3, 260, o === 5 ? 7 : 2.5, 0xff9a48, o === 5 ? 6 : 2.6)
       s.glow(new THREE.BoxGeometry(3, 70, o === 5 ? 7 : 2.5).rotateZ(0.6).translate(-628 - 38, 396, z + o), 0xff9a48, 3)
       s.glow(new THREE.BoxGeometry(3, 70, o === 5 ? 7 : 2.5).rotateZ(-0.6).translate(-628 - 38, 74, z + o), 0xff9a48, 3)
     }
     s.halo([-670, 240, z], 0xff8a3c, 460, 0.07)
-    s.halo([-670, 100, z], 0xff8a3c, 380, 0.06)
+    s.halo([-670, 100, z], 0xff8a3c, 380, 0.06) })
   }
   // 船尾のひさし
   const brow = new Loft([[-720, 260, 8, 10, 0, 428, 4], [-706, 330, 18, 20, 0, 426, 5], [-640, 340, 26, 40, 0, 418, 5], [-560, 300, 14, 60, 0, 418, 4]])
@@ -275,7 +278,7 @@ export function ship03() {
     const stay = new Loft(([[130, 130, 26, 26, -525, 150, 2.8], [165, 112, 19, 19, -525, 150, 2.8], [200, 118, 22, 22, -525, 150, 2.8]] as Station[])
       .map(a => [a[0] * z, a[1], a[2], a[3], a[4], a[5], a[6]] as Station).sort((a, b) => a[0] - b[0]), 'z')
     s.hull(stay, { ...skin, plates: 0 }, { segU: 30, segV: 48, around: 8 })
-    s.halo([-610, 150, z * 218], 0xff8a3c, 300, 0.15)
+    s.thrust(() => s.halo([-610, 150, z * 218], 0xff8a3c, 300, 0.15))
     // 脚は片側 3 本。null は撤去した脚（乱数列だけ進める）
     for (const x of [-300, null, 25, null, null, 350]) {
       const leg = (x: number) => s.leg([x, 150, z * 60], [x + 46, 84, z * 130], [x + 74, -6, z * 150], 22)
@@ -392,12 +395,13 @@ export function shipRelay() {
 export class Fleet {
   group = new THREE.Group()
   ships: Ship[] = []
+  flights: Flight[] = []
   /** glTF 書き出しの対象（file は拡張子なしのファイル名） */
   catalog: { file: string; name: string; ship: Ship }[] = []
   shuttles: { o: THREE.Group; r: number; h: number; sp: number; ph: number; cx: number; cz: number; e: number }[] = []
-  constructor(glow: GlowField) {
+  constructor() {
     const add = (s: Ship, x: number, y: number, z: number, ry: number) => {
-      this.ships.push(s.place(x, y, z, ry, glow))
+      this.ships.push(s.place(x, y, z, ry))
       this.group.add(s.group)
     }
     // 連絡船は移動する都市。拡大率は各船のコンストラクタ、y は接地脚が海面に届く高さ（脚の下端 × 拡大率）
@@ -410,6 +414,7 @@ export class Fleet {
     add(shipRelay(), 1320, 0, -16500, Math.PI - 0.08)
     const files = ['LN-057', 'LN-003', 'C1', 'T-03', 'M-7', 'relay-port']
     this.catalog = this.ships.map((ship, i) => ({ file: files[i]!, name: ship.name, ship }))
+    this.flights = this.ships.filter(s => s.flight).map(s => new Flight(s, this.group))
     this.group.add(Fleet.traffic())
     // 小型シャトル
     const proto = new Ship('shuttle', 5, 30)
@@ -467,7 +472,8 @@ export class Fleet {
     p.renderOrder = 11
     return p
   }
-  update(t: number) {
+  update(t: number, dt: number) {
+    for (const f of this.flights) f.update(dt)
     const q = new THREE.Vector3()
     for (const s of this.shuttles) {
       const at = (a: number, v: THREE.Vector3) => v.set(s.cx + Math.cos(a) * s.r, s.h + Math.sin(a * 2 + s.ph) * 45, s.cz + Math.sin(a) * s.r * s.e)

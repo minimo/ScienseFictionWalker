@@ -67,6 +67,8 @@ export const U = {
   uRefl: { value: null as THREE.Texture | null },
   uReflMat: { value: new THREE.Matrix4() }, uReflY: { value: 4 },
   uPxH: { value: 800 },
+  /** 周回中に眼下の地表が進んだ距離（ワールド XZ） */
+  uOrb: { value: new THREE.Vector2() },
   /** 逆転深度バッファ使用時 1 */
   uRevZ: { value: 0 },
 }
@@ -81,7 +83,7 @@ float fbm2(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*vn(p); p=mat2(1.
 `
 
 export const ATMOS_GLSL = /* glsl */ `
-uniform float uTime,uFog,uMist,uNight; uniform vec3 uSunDir,uSunCol,uZenith,uMid,uHorizon,uSunside;
+uniform float uTime,uFog,uMist,uNight; uniform vec2 uOrb; uniform vec3 uSunDir,uSunCol,uZenith,uMid,uHorizon,uSunside;
 vec3 skyBase(vec3 d){
   float h=max(d.y,0.);
   float az=dot(normalize(d.xz+1e-5),normalize(uSunDir.xz))*.5+.5;
@@ -91,6 +93,26 @@ vec3 skyBase(vec3 d){
   float m=max(dot(d,uSunDir),0.);
   col+=uSunCol*(pow(m,6.)*.07+pow(m,48.)*.16)*exp(-h*1.2);
   return col;
+}
+// 高空から見た地球（半径 6371km の球）。当たらなければ a=0
+vec4 planet(vec3 d){
+  float h=max(cameraPosition.y,1.), b=-(6371000.+h)*d.y, c=h*(12742000.+h), q=b*b-c;
+  if(b<=0.||q<=0.) return vec4(0.);
+  float s=sqrt(q), t=c/(b+s), mu=s/6371000.; // mu: 地表での視線の立ち具合
+  vec2 p=cameraPosition.xz+d.xz*t+uOrb;
+  float px=t/max(mu,.03)*.0012; // 1 画素の大きさ。細かい模様は遠くで均す
+  float w=vn(p*.0000042+7.)*.5+vn(p*.000013)*.3+vn(p*.00005+3.)*.2;
+  float cl=fbm2(p*.0000085+vec2(fbm2(p*.0000031),fbm2(p*.0000047+9.))*2.4);
+  float fine=mix(vn(p*.00022)*.6+vn(p*.0007)*.4,.5,smoothstep(800.,6000.,px));
+  float cloud=smoothstep(.50,.82,cl+.22*(fine-.5));
+  float land=smoothstep(.615,.635,w+.05*(fine-.5))*smoothstep(60000.,400000.,length(cameraPosition.xz+d.xz*t)+length(uOrb));
+  vec3 amb=mix(uMid,uHorizon,.5)+uSunCol*.18*max(uSunDir.y+.25,0.);
+  vec3 col=amb*mix(vec3(.05,.13,.24),mix(vec3(.16,.21,.11),vec3(.38,.31,.21),fine),land);
+  col=mix(col,amb*(.95+.25*fine),cloud*.88);
+  // 縁の霞: 低い高度では地上から見る地平線の色、高くなるほど大気の青
+  vec3 hz=mix(skyBase(normalize(vec3(d.x,.02,d.z)))/1.15,mix(uZenith,vec3(.35,.6,1.)*dot(uMid,vec3(.4)),.5),smoothstep(15000.,60000.,h));
+  col=mix(hz*1.15,col,exp(-.16/max(mu,.02)));
+  return vec4(col,1.);
 }
 // 両端の密度の差で積分する（exp(+大) を作らないので、高高度から見下ろしても発散しない）
 float fogOD(vec3 c,vec3 d,float L,float a,float b){
@@ -111,6 +133,9 @@ vec3 fogExt(vec3 wp,out vec3 ins){
       *(1.-smoothstep(1050.,1500.,min(wp.y,cameraPosition.y)))*smoothstep(620.,900.,max(wp.y,cameraPosition.y))*mix(1.,.12,smoothstep(2500.,6000.,cameraPosition.y)); // 高空からは島が見えるよう薄くし、 層の上下端をぼかす
   }
   ins=skyBase(normalize(vec3(d.x,max(d.y,0.)*.6+.015,d.z)));
+  // 地上から見た、遠ざかる船は空に溶ける。高空からは、遠い地形を地球の色に溶かす
+  if(L>60000.) od+=8.*smoothstep(60000.,170000.,L)*(1.-smoothstep(18000.,30000.,cameraPosition.y));
+  if(L>130000.&&cameraPosition.y>18000.){ vec4 pl=planet(d); float k=smoothstep(130000.,260000.,L)*pl.a; ins=mix(ins,pl.rgb,k); od+=9.*k; }
   return exp(-od*vec3(.86,1.,1.14));
 }
 `
@@ -267,6 +292,25 @@ export function makeSky() {
           vec2 sp=floor(d.xz/(d.y+.4)*420.); float st=step(.9988,h21(sp));
           col+=st*h21(sp+7.)*.28*smoothstep(.8,1.,uNight)*smoothstep(.25,.7,d.y)*(1.-cov);
         } else col=mix(col,col*.28,smoothstep(0.,-.25,d.y));
+        // 高度とともに空は黒くなり、地球の縁が見えてくる
+        float hc=cameraPosition.y;
+        if(hc>7000.){
+          float sp=smoothstep(18000.,75000.,hc), dip=sqrt(hc*(12742000.+hc))/(6371000.+hc);
+          vec3 up=vec3(0.); float e=d.y+dip;
+          vec3 bl=mix(uMid,vec3(.25,.5,1.)*dot(uMid,vec3(.5)),.7);
+          up+=bl*(exp(-max(e,0.)*95.)*1.1+exp(-max(e,0.)*22.)*.28);
+          float m=max(dot(d,uSunDir),0.);
+          up+=uSunCol*(smoothstep(.99985,.99994,m)*30.+pow(m,900.)*2.5+pow(m,60.)*.12);
+          // 星: 立方体の面に割り付けて全天に散らす
+          vec3 ad=abs(d); vec2 f=ad.x>ad.y&&ad.x>ad.z?d.yz/ad.x:ad.y>ad.z?d.xz/ad.y+5.:d.xy/ad.z+11.;
+          vec2 g=f*150.,gi=floor(g); float r=h21(gi); vec2 o=.5+.3*(h22(gi+3.)-.5)-fract(g);
+          float mw=exp(-pow(dot(d,normalize(vec3(.5,.45,-.74)))*3.2,2.));
+          up+=step(.955-.05*mw,r)*smoothstep(.2,.0,length(o))*pow(h21(gi+9.),5.)*3.2*mix(vec3(1.,.85,.7),vec3(.75,.86,1.),h21(gi+5.))*smoothstep(0.,.08,e);
+          up+=mw*vec3(.045,.05,.07)*fbm2(f*4.)*smoothstep(0.,.1,e);
+          vec4 pl=planet(d);
+          col=mix(col,up,sp);
+          col=mix(col,pl.rgb,pl.a*smoothstep(7000.,12000.,hc));
+        }
         gl_FragColor=vec4(col,1.);
       }`,
   })
@@ -290,6 +334,8 @@ export function setPreset(p: Preset) {
 export class GlowField {
   pos: number[] = []; col: number[] = []; dat: number[] = []
   points!: THREE.Points
+  /** 全体の明るさ */
+  gain = { value: 1 }
   add(x: number, y: number, z: number, color: THREE.ColorRepresentation, size: number, power = 1, blink = 0) {
     const k = new THREE.Color(color)
     this.pos.push(x, y, z); this.col.push(k.r * power, k.g * power, k.b * power); this.dat.push(size, blink)
@@ -304,16 +350,16 @@ export class GlowField {
     g.setAttribute('dat', new THREE.Float32BufferAttribute(this.dat, 2))
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: U as Record<string, THREE.IUniform>,
+      uniforms: { ...U, uGain: this.gain } as Record<string, THREE.IUniform>,
       vertexShader: /* glsl */ `
-        attribute vec3 color; attribute vec2 dat; varying vec3 vC; uniform float uPxH;
+        attribute vec3 color; attribute vec2 dat; varying vec3 vC; uniform float uPxH,uGain;
         ${NOISE_GLSL}${ATMOS_GLSL}
         void main(){
           vec4 mv=modelViewMatrix*vec4(position,1.); vec3 wp=(modelMatrix*vec4(position,1.)).xyz;
           gl_Position=projectionMatrix*mv;
           float s=dat.x*projectionMatrix[1][1]*uPxH*.5/max(-mv.z,.1);
           float k=min(s/2.2,1.); gl_PointSize=clamp(s,2.2,480.);
-          vec3 ins; vC=color*fogExt(wp,ins)*k*mix(.45,1.,uNight);
+          vec3 ins; vC=color*uGain*fogExt(wp,ins)*k*mix(.45,1.,uNight);
           if(dat.y<0.) vC*=smoothstep(.02,.25,uNight); // 街灯は昼に消える
           if(dat.y>0.) vC*=.06+pow(max(sin(uTime*dat.y+position.x*.37),0.),14.);
         }`,

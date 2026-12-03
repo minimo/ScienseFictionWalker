@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { MeshBVH, type HitPointInfo } from 'three-mesh-bvh'
 import { cutDistance, type Cut, type HullOpt, type Ship } from './kit'
 
-interface Solid { bvh: MeshBVH; cuts?: Cut[] }
+interface Solid { bvh: MeshBVH; cuts?: Cut[]; leg?: boolean }
 interface Part { inv: THREE.Matrix4; mat: THREE.Matrix4; c: THREE.Vector3; r: number; box: THREE.Box3 }
 interface Hit { t: number; n: THREE.Vector3 }
 
@@ -12,11 +12,17 @@ class ShipCollider {
   parts: Part[] = []
   bounds = new THREE.Box3()
   inv = new THREE.Matrix4()
+  /** 1 フレーム前の逆行列。動く船との当たりを、船から見た相対移動で調べる */
+  prev = new THREE.Matrix4()
+  homeInv = new THREE.Matrix4()
+  sync() { this.prev.copy(this.inv); this.inv.copy(this.ship.group.matrixWorld).invert() }
+  private get live() { return this.ship.fold > 0.02 ? this.solids.filter(s => !s.leg) : this.solids }
   private near: Part[] = []
   constructor(public ship: Ship) {
     const g = ship.group
     g.updateMatrixWorld(true)
     this.inv.copy(g.matrixWorld).invert()
+    this.prev.copy(this.inv); this.homeInv.copy(this.inv)
     for (const o of g.children) {
       if (!(o instanceof THREE.Mesh) || ship.isEffect(o) || o.userData.lite) continue
       if (o instanceof THREE.InstancedMesh) {
@@ -35,7 +41,7 @@ class ShipCollider {
       const hull = (o.material as THREE.Material).userData.hull as HullOpt | undefined
       if (hull?.cuts?.length && !o.userData.outer) continue // 外殻の厚みを見せるための内側の複製
       // indirect: 描画と共有しているインデックスを並べ替えない
-      this.solids.push({ bvh: new MeshBVH(o.geometry, { indirect: true }), cuts: hull?.cuts })
+      this.solids.push({ bvh: new MeshBVH(o.geometry, { indirect: true }), cuts: hull?.cuts, leg: o.userData.leg })
       o.geometry.computeBoundingBox()
       this.bounds.union(o.geometry.boundingBox!)
     }
@@ -52,7 +58,7 @@ class ShipCollider {
   cast(o: THREE.Vector3, d: THREE.Vector3, far: number): Hit | null {
     let best: Hit | null = null
     const ray = new THREE.Ray(o, d)
-    for (const s of this.solids) {
+    for (const s of this.live) {
       const take = (h: { distance: number; point: THREE.Vector3; face?: { normal: THREE.Vector3 } | null }) => {
         if (!h.face || h.distance > far || (best && h.distance >= best.t)) return
         if (s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0) return // 切り欠きは素通り
@@ -80,7 +86,7 @@ class ShipCollider {
       const d = c.distanceTo(p)
       if (d < r && d > 1e-5) p.addScaledVector(q.copy(p).sub(c).divideScalar(d), r - d)
     }
-    for (const s of this.solids) {
+    for (const s of this.live) {
       const h = s.bvh.closestPointToPoint(p, info, 0, r)
       if (h && !(s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0)) away(h.point)
     }
@@ -106,27 +112,28 @@ export interface Surface { ship: Ship; t: number; y: number; n: THREE.Vector3 }
 
 export class FleetCollider {
   ships: ShipCollider[] = []
-  /** ワールド座標のレイで最も近い船体面を探す（only を渡すとその船だけ） */
+  /** ワールド座標のレイで最も近い船体面を探す。only を渡すとその船だけを、停泊時の位置にあるものとして調べる（甲板を歩く座標系） */
   probe(p: THREE.Vector3, dir: THREE.Vector3, far: number, only?: Ship): Surface | null {
     let best: Surface | null = null
     for (const c of this.ships) {
       if (only && c.ship !== only) continue
-      const S = c.ship.scale, o = p.clone().applyMatrix4(c.inv), d = dir.clone().transformDirection(c.inv), q = new THREE.Vector3()
+      const inv = only ? c.homeInv : c.inv, S = c.ship.scale, o = p.clone().applyMatrix4(inv), d = dir.clone().transformDirection(inv), q = new THREE.Vector3()
       const ray = new THREE.Ray(o, d)
       if (!c.bounds.containsPoint(o) && (!ray.intersectBox(c.bounds, q) || q.distanceTo(o) * S > far)) continue
       c.gatherRay(ray, far / S)
       const h = c.cast(o, d, far / S)
-      if (h && (!best || h.t * S < best.t)) best = { ship: c.ship, t: h.t * S, y: p.y + dir.y * h.t * S, n: h.n.transformDirection(c.ship.group.matrixWorld) }
+      if (h && (!best || h.t * S < best.t)) best = { ship: c.ship, t: h.t * S, y: p.y + dir.y * h.t * S, n: h.n.transformDirection(only ? c.ship.home : c.ship.group.matrixWorld) }
     }
     return best
   }
+  sync(ship: Ship) { this.ships.find(c => c.ship === ship)?.sync() }
   add(ship: Ship) { this.ships.push(new ShipCollider(ship)) }
   /** from から to へ動いた結果の位置を返す。当たれば止まり、浅い角度なら船体に沿って滑る */
   move(from: THREE.Vector3, to: THREE.Vector3, clearance: number) {
     const out = to.clone()
     for (const c of this.ships) {
       const S = c.ship.scale, r = clearance / S
-      const a = from.clone().applyMatrix4(c.inv), b = out.clone().applyMatrix4(c.inv)
+      const a = from.clone().applyMatrix4(c.prev), b = out.clone().applyMatrix4(c.inv)
       if (!new THREE.Box3().setFromPoints([a, b]).expandByScalar(r).intersectsBox(c.bounds)) continue
       const p = a.clone(), d = b.clone().sub(a), dir = new THREE.Vector3()
       c.gather(a, d.length() + r * 2)

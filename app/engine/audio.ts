@@ -1,7 +1,7 @@
 // 環境音（すべて WebAudio で合成）: 波・風・船の低周波・足音
 export class Ambience {
   ctx?: AudioContext
-  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private tram!: GainNode
+  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private roar!: GainNode; private tram!: GainNode
   private noise!: AudioBuffer
   muted = false
   start() {
@@ -23,6 +23,7 @@ export class Ambience {
     this.wave = layer(650, 0.4, 'lowpass', 0.067, 0.45)
     layer(380, 1.2, 'bandpass', 0.11, 0.4).gain.value = 0.35
     this.tram = layer(170, 1.5, 'bandpass', 1.9, 0.3)
+    this.roar = layer(95, 0.6, 'lowpass', 0.31, 0.25)
     this.hum = c.createGain(); this.hum.gain.value = 0; this.hum.connect(this.master)
     for (const [f, a] of [[36, 0.5], [54.3, 0.3], [72.4, 0.16], [108.9, 0.06]] as const) {
       const o = c.createOscillator(), g = c.createGain()
@@ -34,6 +35,8 @@ export class Ambience {
     const t = this.ctx.currentTime
     this.wave.gain.setTargetAtTime(wave, t, 0.6); this.hum.gain.setTargetAtTime(hum, t, 0.8); this.tram.gain.setTargetAtTime(tram, t, 0.4)
   }
+  /** 主機の轟音 */
+  engine(g: number) { if (this.ctx) this.roar.gain.setTargetAtTime(g, this.ctx.currentTime, 0.9) }
   step(soft: boolean) {
     if (!this.ctx || this.muted) return
     const c = this.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain()

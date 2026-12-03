@@ -8,7 +8,7 @@ const error = ref('')
 const started = ref(false)
 const help = ref(true)
 const views = ref<{ name: string; sub: string }[]>([])
-const st = reactive({ note: '', flying: false, inTram: false, near: false, place: '', preset: '', fps: 0 })
+const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, place: '', preset: '', fps: 0 })
 let engine: Engine | undefined
 let dead = false
 
@@ -97,11 +97,13 @@ function enter(i?: number) {
     <template v-else>
       <div v-if="help" class="hud">
         <p class="where">{{ st.place }}<small>{{ st.preset }}</small></p>
+        <p v-if="st.trip" class="trip">{{ st.trip }}</p>
         <dl>
           <dt>W A S D</dt><dd>{{ st.flying ? '視線の方向へ飛ぶ（Shift で加速、＋Alt で超高速）' : '歩く（Shift で走る、＋Alt で高速移動）' }}</dd>
           <dt>マウス</dt><dd>見回す（ホイールで望遠）</dd>
           <dt>F</dt><dd>{{ st.flying ? '降りる（船の上にも降りられます）' : '飛ぶ' }}</dd>
           <template v-if="st.flying"><dt>Space / Q</dt><dd>上昇 / 下降</dd></template>
+          <template v-if="st.depart"><dt>R</dt><dd>{{ st.depart }} を宇宙へ出航させる（乗ったままでも行けます）</dd></template>
           <dt>1 – 9, 0</dt><dd>視点を移動</dd>
           <dt>T</dt><dd>時間帯を変える</dd>
           <dt>G</dt><dd>船を glTF で書き出す</dd>
@@ -144,6 +146,7 @@ ol b { color: #ffb878; font-weight: 500; margin-right: 8px; }
 small { display: block; opacity: .68; font-size: 12px; margin-top: 3px; }
 .hud { position: absolute; left: 24px; bottom: 22px; pointer-events: none; text-shadow: 0 1px 6px rgb(0 0 0 / .7); }
 .where { margin: 0 0 12px; font-size: 20px; font-weight: 300; letter-spacing: .04em; }
+.trip { margin: 0 0 12px; font-size: 14px; color: #ffcf9f; font-variant-numeric: tabular-nums; }
 dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; font-size: 12px; justify-content: start; }
 dt { color: #ffcf9f; } dd { margin: 0; opacity: .85; }
 .act { position: absolute; left: 50%; bottom: 15%; transform: translateX(-50%); margin: 0; padding: 9px 18px; background: rgb(8 10 16 / .62); border-radius: 2px; font-size: 14px; }

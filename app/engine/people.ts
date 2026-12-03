@@ -46,6 +46,13 @@ function tube(rings: { p: V3; rx: number; rz: number }[], seg: number, sub: numb
   return g
 }
 
+/** 肩と手首の位置、上腕と前腕の長さから肘を求める（pole の側へ曲げる） */
+function elbow(a: V3, b: V3, up: number, low: number, pole: V3): V3 {
+  const A = new THREE.Vector3(...a), u = new THREE.Vector3(...b).sub(A), L = u.length(), k = (up * up - low * low + L * L) / (2 * L), v = new THREE.Vector3(...pole)
+  u.normalize(); v.addScaledVector(u, -v.dot(u)).normalize()
+  return A.addScaledVector(u, k).addScaledVector(v, Math.sqrt(Math.max(0, up * up - k * k))).toArray() as V3
+}
+
 function head(n: number, hair: Look['hair']) {
   const g = new THREE.SphereGeometry(1, n, Math.round(n * 0.75)), p = g.attributes.position!, G = (v: number, s: number) => Math.exp(-(v * v) / (s * s))
   for (let i = 0; i < p.count; i++) {
@@ -100,14 +107,14 @@ function body(pose: Pose, L: Look, q: 0 | 1 | 2) {
     }
     shoe(0.046, 0.062, 0, 4); if (q < 2) shoe(0.018, 0.026, 0.004, 8)
     // 腕
-    const sh: V3 = [s * 0.17 * w, 1.398, -0.008], el: V3 = pose === 'photo' ? [s * 0.255, 1.2, 0.17] : [s * 0.215 * w, 1.1, -0.018], wr: V3 = pose === 'photo' ? [s * 0.085, 1.68, 0.335] : [s * 0.218 * w, 0.86, 0.04]
+    const sh: V3 = [s * 0.17 * w, 1.398, -0.008], wr: V3 = pose === 'photo' ? [s * 0.122, 1.53, 0.35] : [s * 0.218 * w, 0.86, 0.04], el: V3 = pose === 'photo' ? elbow(sh, wr, 0.29, 0.25, [s * 0.5, -0.85, 0]) : [s * 0.215 * w, 1.1, -0.018]
     const at = (a: V3, b: V3, t: number) => [0, 1, 2].map(i => a[i]! + (b[i]! - a[i]!) * t) as V3, jt: Joint = pose === 'photo' ? 0 : 2, sd = pose === 'photo' ? 0 : -s, ref: V3 = pose === 'photo' ? [s, 0, 0] : [0, 0, 1], m = L.slim ? 0.88 : 1
     const ring = (p: V3, r: number, r2 = r) => ({ p, rx: r * m, rz: r2 * m })
     add(tube([ring(at(sh, el, 0.1), 0.046), ring(at(sh, el, 0.55), 0.042), ring(at(sh, el, 0.93), 0.036), ring(at(el, wr, 0.16), 0.037, 0.039), ring(at(el, wr, 0.5), 0.032), ring(wr, 0.023, 0.027)], Math.max(8, seg - 6), sub, ref), 2, sd, jt)
     add(tube([ring([sh[0] - s * 0.06, sh[1] + 0.016, sh[2]], 0.036, 0.05), ring([sh[0] - s * 0.008, sh[1] + 0.004, sh[2]], 0.046, 0.056), ring(at(sh, el, 0.2), 0.052, 0.058), ring(at(sh, el, 0.66), 0.058, 0.06), ring(at(sh, el, 0.67), 0.04)], Math.max(8, seg - 4), sub, ref, false), 0, sd, jt)
     // 手: 甲と指、親指
-    const d = new THREE.Vector3(...wr).sub(new THREE.Vector3(...el)).normalize(), hp = (t: number, o = 0): V3 => [wr[0] + d.x * t - (pose === 'photo' ? s * t * 0.3 : 0), wr[1] + d.y * t, wr[2] + d.z * t + o]
-    add(tube([ring(hp(-0.03), 0.022, 0.026), ring(hp(0), 0.021, 0.026), ring(hp(0.045), 0.017, 0.037), ring(hp(0.085), 0.015, 0.038), ring(hp(0.14, pose === 'photo' ? 0 : 0.012), 0.011, 0.03), ring(hp(0.175, pose === 'photo' ? 0 : 0.026), 0.007, 0.018)], 10, q ? 1 : 2, ref), 2, sd, jt)
+    const d = new THREE.Vector3(...wr).sub(new THREE.Vector3(...el)).normalize(), hp = (t: number, o = 0): V3 => [wr[0] + d.x * t, wr[1] + d.y * t, wr[2] + d.z * t + o]
+    add(tube([ring(hp(-0.03), 0.022, 0.026), ring(hp(0), 0.021, 0.026), ring(hp(0.045), 0.017, 0.037), ring(hp(0.085), 0.015, 0.038), ring(hp(0.14, pose === 'photo' ? 0 : 0.012), 0.011, 0.03), ring(hp(0.175, pose === 'photo' ? 0 : 0.026), 0.007, 0.018)], 10, q ? 1 : 2, [0, 0, 1]), 2, sd, jt)
     if (!q) add(tube([ring(hp(0.02, 0.018), 0.01), ring(hp(0.06, 0.045), 0.011), ring(hp(0.1, 0.052), 0.007)], 7, 2, [1, 0, 0]), 2, sd, jt)
   }
   if (L.legs === 'skirt') {

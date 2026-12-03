@@ -45,7 +45,7 @@ export class Life {
       const m = M4(x, walkHeight(x, z), z, 1, 0.93 + r() * 0.13, 1, a)
       if (ph) {
         photo.push(m); phones.push(m)
-        this.glow.add(x + Math.sin(a) * 0.3, walkHeight(x, z) + 1.78, z + Math.cos(a) * 0.3, 0xcfe4ff, 0.9, 0.5)
+        this.glow.add(x + Math.sin(a) * 0.38, walkHeight(x, z) + 1.62, z + Math.cos(a) * 0.38, 0xcfe4ff, 0.9, 0.5)
       } else stand.push(m)
     }
     // 岬の展望地: 視点の少し前に人影
@@ -56,7 +56,8 @@ export class Life {
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
     for (const q of CROWD) put(q.x, q.z, q.a, false)
     this.group.add(new Crowd('stand', stand).group, new Crowd('photo', photo).group)
-    this.group.add(instanced(new THREE.BoxGeometry(0.16, 0.085, 0.012).translate(0, 1.79, 0.35), glowMat(0xcfe4ff, 2.2), phones))
+    this.group.add(instanced(new THREE.BoxGeometry(0.168, 0.093, 0.01).translate(0, 1.635, 0.396), simpleMat(0x101114, 0.4), phones)) // スマホの背面
+    this.group.add(instanced(new THREE.BoxGeometry(0.16, 0.085, 0.004).translate(0, 1.635, 0.39), glowMat(0xcfe4ff, 2.2), phones))
 
     // 車
     const n0 = 120, n = n0 + this.street.length

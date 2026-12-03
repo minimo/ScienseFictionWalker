@@ -276,7 +276,12 @@ export function ship03() {
       .map(a => [a[0] * z, a[1], a[2], a[3], a[4], a[5], a[6]] as Station).sort((a, b) => a[0] - b[0]), 'z')
     s.hull(stay, { ...skin, plates: 0 }, { segU: 30, segV: 48, around: 8 })
     s.halo([-610, 150, z * 218], 0xff8a3c, 300, 0.15)
-    for (const x of [-300, -190, -20, 70, 260, 350]) s.leg([x, 150, z * 60], [x + 46, 84, z * 130], [x + 74, -6, z * 150], 22)
+    // 脚は片側 3 本。null は撤去した脚（乱数列だけ進める）
+    for (const x of [-300, null, 25, null, null, 350]) {
+      const leg = (x: number) => s.leg([x, 150, z * 60], [x + 46, 84, z * 130], [x + 74, -6, z * 150], 22)
+      if (x === null) s.discard(() => leg(0))
+      else leg(x)
+    }
     for (let i = 0; i < 4; i++) s.beam(170 + i * 20, 130, z * 130, -2, 5, 0xffd9a0, 0.7)
   }
   for (let i = 0; i < 9; i++) s.antenna(-600 + s.r() * 260, 424, (s.r() - 0.5) * 160, 50 + s.r() * 110)

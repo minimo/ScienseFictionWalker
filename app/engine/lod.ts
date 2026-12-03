@@ -7,14 +7,17 @@ class Culler {
   private seed?: Float32Array
   private last = new THREE.Vector4(1e9, 0, 0, 0)
   private lastYaw = 9
+  /** 動かない群れの全体の範囲 */
+  private ball?: THREE.Sphere
   n: number
-  constructor(public im: THREE.InstancedMesh, public radius: number, public dynamic: boolean) {
+  constructor(public im: THREE.InstancedMesh, public radius: number, public dynamic: boolean, public min = 0) {
     this.n = im.count
     this.src = new Float32Array(im.instanceMatrix.array)
     if (im.instanceColor) this.col = new Float32Array(im.instanceColor.array)
     const s = im.geometry.attributes.aS
     if (s) this.seed = new Float32Array(s.array)
     im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    if (!dynamic) { im.computeBoundingSphere(); this.ball = im.boundingSphere!.clone() }
   }
   update(p: THREE.Vector3, fx: number, fz: number, yaw: number, pitch: number, fov: number, cosLim: number) {
     if (!this.dynamic) {
@@ -23,12 +26,13 @@ class Culler {
       l.set(p.x, p.y, p.z, fov)
       this.lastYaw = yaw
     }
-    const R = this.radius * (55 / fov), R2 = R * R, a = this.src, d = this.im.instanceMatrix.array as Float32Array
+    const R = this.radius * (55 / fov), R2 = R * R, N2 = (this.min * 55 / fov) ** 2, a = this.src, d = this.im.instanceMatrix.array as Float32Array
+    if (this.ball && this.ball.center.distanceTo(p) > this.ball.radius + R) { this.im.count = 0; this.im.visible = false; return }
     const steep = Math.abs(pitch) > 0.7
     let k = 0
     for (let i = 0; i < this.n; i++) {
       const o = i * 16, x = a[o + 12]! - p.x, y = a[o + 13]! - p.y, z = a[o + 14]! - p.z, h2 = x * x + z * z
-      if (h2 + y * y > R2) continue
+      if (h2 + y * y > R2 || h2 + y * y < N2) continue
       // 近くのものは影が視界に入るので向きに関わらず残す
       if (!steep && h2 > 6400 && x * fx + z * fz < cosLim * Math.sqrt(h2)) continue
       const q = k * 16
@@ -47,8 +51,9 @@ class Culler {
 
 export class Cullers {
   list: Culler[] = []
-  add(im: THREE.InstancedMesh, radius: number, dynamic = false) {
-    const c = new Culler(im, radius, dynamic)
+  /** min より近いものも外す（近距離用の精細な形と切り替える） */
+  add(im: THREE.InstancedMesh, radius: number, dynamic = false, min = 0) {
+    const c = new Culler(im, radius, dynamic, min)
     this.list.push(c)
     return c
   }

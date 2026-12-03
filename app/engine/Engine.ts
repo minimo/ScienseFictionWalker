@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { GlowField, PRESETS, U, makeNoiseTexture, makeSky, setPreset } from './atmosphere'
 import { Ambience } from './audio'
 import { makeBuildings } from './buildings'
+import { makeDetails } from './town'
 import { makeCityHall } from './cityhall'
 import { makeCrossing, type Crossing } from './crossing'
 import { inArcade, makeMarket } from './market'
@@ -130,7 +131,7 @@ export class Engine {
     this.pmrem = new THREE.PMREMGenerator(this.r)
     const glow = new GlowField()
     progress('石垣島を造成中', 0.12); await next()
-    const { group: houses, yards, density } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow)
+    const { group: houses, yards, density, houses: list } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow)
     const roads = makeRoadTextures(), { lamps, texture } = placeLamps(density)
     U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
     U.uCoast.value = makeCoastTexture(yards)
@@ -141,7 +142,8 @@ export class Engine {
     this.water = makeWater()
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
-    s.add(houses, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    const details = makeDetails(list, lamps)
+    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet(glow)
     s.add(this.fleet.group)
@@ -150,7 +152,7 @@ export class Engine {
     this.life = new Life(v2)
     this.tram = new Tram()
     s.add(this.life.group, this.tram.group, glow.build())
-    this.refl.hidden.push(this.water, grass, houses, ...this.fleet.small())
+    this.refl.hidden.push(this.water, grass, houses, details, ...this.fleet.small())
 
     const sh = this.sun.shadow
     this.sun.castShadow = true
@@ -158,7 +160,8 @@ export class Engine {
     sh.camera.left = sh.camera.bottom = -95
     sh.camera.right = sh.camera.top = 95
     sh.camera.near = 1; sh.camera.far = 900
-    sh.bias = -0.0006; sh.normalBias = 0.12; sh.radius = 2.5
+    sh.bias = this.r.capabilities.reversedDepthBuffer ? 0.00032 : -0.00032 // 反転深度では符号が逆
+    sh.normalBias = 0.16; sh.radius = 2.5
     s.add(this.sun, this.sun.target)
 
     const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })

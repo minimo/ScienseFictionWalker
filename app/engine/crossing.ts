@@ -2,7 +2,9 @@ import * as THREE from 'three'
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch, type GlowField } from './atmosphere'
 import { lid, parts, walls, type P2, type Part } from './buildings'
-import { facadeMaterial, simpleMat } from './city'
+import { simpleMat } from './city'
+import { bushGeometry, leafMaterial } from './plants'
+import { townMaterial } from './town'
 import { Kit, board, frame, textMat, textTexture } from './landmarks'
 import { roadGap } from './roads'
 import { PALM_SPOTS, STREET_Y as Y, addCollider, vnoise } from './world'
@@ -157,15 +159,14 @@ export function makeCrossing(glow: GlowField): Crossing {
   }
 
   // ---- 交通島の植え込みと椰子 ----
-  const hedge = simpleMat(0x24401a, 0.95), bloom = simpleMat(0xb8452c, 0.8)
+  const hedge = leafMaterial(), bush = bushGeometry('flower')
   for (const [x0, z0, x1, z1] of [[-92, 72, -80, 90], [-52, 84, -44, 98]] as const) {
     let n = 0
     for (let x = x0; x < x1; x += 0.7) for (let z = z0; z < z1; z += 0.7) {
       // 横断歩道の動線は空ける
       if (roadGap(x, z) < 0.8 || [[-84, 78], [-84.8, 83], [-48.8, 91.8], [-48.8, 88.6], [-50.8, 95.1]].some(q => Math.hypot(q[0]! - x, q[1]! - z) < 1.9)) continue
       const h = 0.34 + 0.12 * vnoise(x * 3, z * 3)
-      k.put(hedge, frame(x, z, x * 7).M(0, Y + h * 0.6, 0, 0.5, h, 0.5), ball)
-      if (n % 3 === 0) k.put(bloom, frame(x, z, 0).M(0.2, Y + h * 1.5, 0.1, 0.09, 0.07, 0.09), ball)
+      k.put(hedge, frame(x, z, x * 7).M(0, Y + h * 0.75, 0, 0.52, h, 0.52), bush)
       if (n++ % 14 === 6) { PALM_SPOTS.push({ x, z, h: 6.5 + vnoise(x, z) * 2 }); addCollider(x, z, 0.5, 0.5) }
     }
   }
@@ -208,7 +209,7 @@ function hotel(g: THREE.Group, k: Kit, glow: GlowField) {
   k.put(tile, M(-8, Y + 4.05, D / 2 + 1.6, 17, 0.16, 3.6, 0, 0.2)); k.put(frameM, M(-8, Y + 3.6, D / 2 + 3.1, 17, 0.2, 0.2))
   for (const u of [-16, 0]) { k.put(frameM, M(u, Y + 1.8, D / 2 + 3.1, 0.2, 3.6, 0.2)); const [x, z] = at(u, D / 2 + 3.1); addCollider(x, z, 0.3, 0.3) }
   for (const u of [-13, -8, -3]) { const [x, z] = at(u, D / 2 + 1.6); glow.add(x, Y + 3.5, z, 0xffdfae, 5, 1) }
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), glass))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
 }
 
 /** 北東の角の、正面が丸いれんが壁の建物（輪郭は実データ、3 階建ては見立て） */
@@ -234,5 +235,5 @@ function brickHouse(g: THREE.Group, k: Kit, glow: GlowField) {
     }
   })
   glow.add(-86, Y + 3.2, 99.3, 0xffd9a0, 5, 0.9)
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), glass))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
 }

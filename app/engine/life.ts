@@ -1,62 +1,13 @@
 import * as THREE from 'three'
-import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
-import { GlowField, patch } from './atmosphere'
+import { GlowField, U, patch } from './atmosphere'
 import { M4, glowMat, instanced, simpleMat } from './city'
 import { holdCars } from './crossing'
+import { CARS, carMaterial, makeCar } from './cars'
 import { cullers } from './lod'
+import { Crowd } from './people'
 import { Mover, parkingSpots } from './roads'
 import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
-const merge = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map(g => (g.index ? g.toNonIndexed() : g)))
-
-// ---- 人物 ----
-function humanGeo(pose: 'walk' | 'stand' | 'photo') {
-  const parts: THREE.BufferGeometry[] = []
-  const add = (g: THREE.BufferGeometry, part: number, col: number) => {
-    const q = g
-    const n = q.attributes.position!.count
-    q.setAttribute('part', new THREE.Float32BufferAttribute(new Float32Array(n).fill(part), 1))
-    q.setAttribute('tone', new THREE.Float32BufferAttribute(new Float32Array(n).fill(col), 1))
-    parts.push(q)
-  }
-  const limb = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, r: number) => {
-    const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), d = b.clone().sub(a), L = d.length()
-    return new THREE.CapsuleGeometry(r, L, 2, 8).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize())).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
-  }
-  // 胴（コート）
-  add(new THREE.LatheGeometry([[0.02, 0.6], [0.185, 0.62], [0.17, 0.85], [0.148, 1.05], [0.165, 1.22], [0.178, 1.33], [0.165, 1.39], [0.105, 1.45], [0.05, 1.48], [0.047, 1.56]].map(p => new THREE.Vector2(p[0], p[1])), 18).scale(1.1, 1, 0.68), 0, 0)
-  add(new THREE.SphereGeometry(0.09, 12, 9).scale(0.88, 1.22, 1.02).translate(0, 1.64, 0.012), 0, 2)
-  add(new THREE.SphereGeometry(0.1, 12, 9).scale(0.93, 1.1, 1.02).translate(0, 1.672, -0.018), 0, 3)
-  for (const s of [-1, 1]) {
-    add(limb(s * 0.09, 0.8, 0, s * 0.095, 0.1, 0, 0.066), s, 1)
-    add(new THREE.BoxGeometry(0.09, 0.07, 0.25).translate(s * 0.095, 0.035, 0.05), s, 3)
-    if (pose === 'photo') {
-      add(limb(s * 0.155, 1.35, 0, s * 0.29, 1.45, 0.2, 0.05), 0, 0)
-      add(limb(s * 0.29, 1.47, 0.2, s * 0.07, 1.74, 0.34, 0.038), 0, 0)
-    } else {
-      add(limb(s * 0.155, 1.35, 0, s * 0.212, 1.1, -0.02, 0.05), -s * 0.7, 0)
-      add(limb(s * 0.215, 1.1, -0.02, s * 0.205, 0.86, 0.05, 0.04), -s * 0.7, 0)
-    }
-  }
-  return mergeGeometries(parts)
-}
-/** 人ごとの服装と歩調の種（間引きで並びが変わっても同じ人のままにする） */
-function people(pose: 'walk' | 'stand' | 'photo', mat: THREE.Material, n: number) {
-  const g = humanGeo(pose)
-  g.setAttribute('aS', new THREE.InstancedBufferAttribute(Float32Array.from({ length: Math.max(1, n) }, (_, i) => (i * 0.6180339) % 1), 1))
-  return [g, mat] as const
-}
-const humanMat = (walk: boolean, env = 1) => patch(new THREE.MeshStandardMaterial({ roughness: 0.9, envMapIntensity: env, color: env < 1 ? 0x6a6a6a : 0xffffff }), {
-  key: walk ? 'human-w' : 'human', lamps: true,
-  vertPars: 'attribute float part; attribute float tone; attribute float aS; varying float vT; varying float vSd; varying vec3 vLP;',
-  vertPre: `vT=tone; vLP=position; vSd=fract(aS);
-    ${walk ? 'float sw=sin(uTime*5.2+vSd*40.)*part*.42; float pv=abs(part)>.9?.85:1.38; float yy=position.y-pv; transformed.z+=-yy*sw; transformed.y+=abs(yy)*abs(sw)*.18+abs(cos(uTime*5.2+vSd*40.))*.02;' : 'transformed.x+=sin(uTime*.7+vSd*30.)*.012*position.y;'}`,
-  fragPars: 'varying float vT; varying float vSd; varying vec3 vLP;',
-  color: `vec3 coat=mix(mix(vec3(.05,.055,.07),vec3(.20,.14,.09),step(.5,vSd)),vec3(.32,.30,.28),step(.82,vSd));
-    diffuseColor.rgb=vT<.5?coat:vT<1.5?vec3(.03,.032,.042):vT<2.5?vec3(.40,.25,.18)*mix(.45,1.,step(.4,vSd)):mix(vec3(.018,.014,.012),vec3(.05,.03,.018),step(.7,fract(vSd*7.)));
-    if(vT>1.5&&vT<2.5&&vLP.z>.03){ vec2 f=vec2(abs(vLP.x),vLP.y); float ey=smoothstep(.013,.007,length((f-vec2(.031,1.655))*vec2(1.,1.7))); float br=smoothstep(.005,.002,abs(f.y-1.676))*step(abs(f.x-.032),.017); float mo=smoothstep(.005,.002,abs(f.y-1.588))*step(f.x,.02); diffuseColor.rgb*=1.-.8*max(ey,max(br*.8,mo*.6)); diffuseColor.rgb*=1.-.25*smoothstep(.012,.0,abs(f.x-.012))*step(1.60,f.y)*step(f.y,1.65); }
-    if(vT<.5){ diffuseColor.rgb*=.72+.28*smoothstep(.0,.008,abs(vLP.x)+step(vLP.z,0.)); diffuseColor.rgb*=.82+.25*vn(vLP.xy*vec2(26.,9.)); } diffuseColor.rgb*=diffuse;`,
-})
 
 export class Life {
   group = new THREE.Group()
@@ -65,11 +16,11 @@ export class Life {
   /** 実際の道路網を行き来する人と車 */
   private folk: { m: Mover; s: number }[] = []
   private street: Mover[] = []
-  private wm!: THREE.InstancedMesh
-  private wc!: ReturnType<typeof cullers.add>
-  private cc: ReturnType<typeof cullers.add>[] = []
+  private walk!: Crowd
+  /** 走る車ごとの車種と、その車種の中での番号 */
+  private kinds: { t: number; i: number }[] = []
+  private cc: ReturnType<typeof cullers.add>[][] = []
   private cars: { s: number; v: number; lane: number; k: number }[] = []
-  private carMeshes: THREE.InstancedMesh[] = []
   private head0 = 0
   private static X0 = TOWN.sx0 + 10
   private static X1 = TOWN.sx1 - 10
@@ -85,11 +36,8 @@ export class Life {
     // アーケードの買い物客
     for (let i = 0; i < 26; i++) { const o = (r() - 0.5) * 2.4; this.folk.push({ m: new Mover(r, 'walk', 0.6 + r() * 0.5, s => (s.type > 5 ? o : s.hw + 0.8), { x: -95, z: 245, r: 70 }), s: 0.93 + r() * 0.13 }) }
     const nw = this.walkers.length + this.folk.length
-    this.wm = new THREE.InstancedMesh(...people('walk', humanMat(true), nw), nw)
-    this.wc = cullers.add(this.wm, 380, true)
-    this.wm.frustumCulled = false
-    this.wm.castShadow = true
-    this.group.add(this.wm)
+    this.walk = new Crowd('walk', Array.from({ length: nw }, () => new THREE.Matrix4()), { moving: true })
+    this.group.add(this.walk.group)
     // 見物人
     const stand: THREE.Matrix4[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
     const put = (x: number, z: number, a: number, ph: boolean) => {
@@ -107,9 +55,7 @@ export class Life {
     for (let i = 0; i < 34; i++) { const x = -400 + r() * 850; put(x, shore(x) - 12 - r() * 30, Math.PI + (r() - 0.5) * 2, r() < 0.2) }
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
     for (const q of CROWD) put(q.x, q.z, q.a, false)
-    const sm = instanced(...people('stand', humanMat(false), stand.length), stand, true), pm = instanced(...people('photo', humanMat(false), photo.length), photo, true)
-    cullers.add(sm, 380); cullers.add(pm, 380)
-    this.group.add(sm, pm)
+    this.group.add(new Crowd('stand', stand).group, new Crowd('photo', photo).group)
     this.group.add(instanced(new THREE.BoxGeometry(0.16, 0.085, 0.012).translate(0, 1.79, 0.35), glowMat(0xcfe4ff, 2.2), phones))
 
     // 車
@@ -118,8 +64,6 @@ export class Life {
       this.cars.push({ s: Life.X1 - Math.pow(r(), 1.3) * (Life.X1 - Life.X0), v: 17 + r() * 6, lane: Math.floor(r() * 6), k: r() })
     }
     this.buildCars(n)
-    // 車輪まわり（順に 車体, 窓, 車輪, 泥除け, ホイール, 前照灯, 尾灯）は近くだけ描く
-    this.cc = this.carMeshes.map((o, i) => cullers.add(o, i >= 2 && i <= 4 ? 150 : 1800, true))
     this.head0 = this.glow.pos.length / 3
     for (let i = 0; i < n; i++) {
       for (let q = 0; q < 2; q++) this.glow.add(0, -50, 0, 0xfff0dc, 3.6, 2.6)
@@ -129,60 +73,35 @@ export class Life {
   }
 
   private buildCars(n: number) {
-    // 断面を前後に連ねた流線形ボディ
-    const L = 4.7, prof = (t: number) => { // t: 0 後 → 1 前
-      const roof = 0.98 + 0.5 * Math.pow(Math.max(0, Math.sin(Math.PI * Math.min(1, Math.max(0, (t - 0.03) / 0.76)))), 0.62)
-      return { roof, belt: 0.92 - 0.2 * Math.pow(Math.max(0, t - 0.6) / 0.4, 2) - 0.05 * Math.pow(1 - t, 4), w: 0.93 * Math.pow(Math.sin(Math.PI * (0.1 + 0.8 * t)), 0.16) }
-    }
-    const strip = (f: (t: number) => [number, number][], N = 40) => {
-      const v: number[] = []
-      for (let i = 0; i < N; i++) {
-        const a = f(i / N), b = f((i + 1) / N), za = (i / N - 0.5) * L, zb = ((i + 1) / N - 0.5) * L
-        for (let k = 0; k < a.length - 1; k++) {
-          const p = [a[k]![0], a[k]![1], za], q = [a[k + 1]![0], a[k + 1]![1], za], s = [b[k]![0], b[k]![1], zb], u = [b[k + 1]![0], b[k + 1]![1], zb]
-          v.push(...p, ...s, ...q, ...q, ...s, ...u)
-        }
-      }
-      const g = new THREE.BufferGeometry()
-      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3))
-      const m = mergeVertices(g, 1e-3)
-      m.computeVertexNormals()
-      return m
-    }
-    const body = strip((t) => { const p = prof(t), w = p.w; return [[w * 0.9, 0.24], [w, 0.42], [w * 1.01, 0.66], [w * 0.95, p.belt], [w * 0.7, p.belt + 0.05], [0, p.belt + 0.08], [-w * 0.7, p.belt + 0.05], [-w * 0.95, p.belt], [-w * 1.01, 0.66], [-w, 0.42], [-w * 0.9, 0.24]] })
-    const cap = (z: number, f: number) => new THREE.BoxGeometry(1.5, 0.5, 0.1).translate(0, 0.5, z * f)
-    const cabin = strip((t) => { const p = prof(t), w = p.w; return [[w * 0.93, p.belt - 0.02], [w * 0.72, Math.max(p.belt, p.roof - 0.08)], [w * 0.5, Math.max(p.belt, p.roof)], [-w * 0.5, Math.max(p.belt, p.roof)], [-w * 0.72, Math.max(p.belt, p.roof - 0.08)], [-w * 0.93, p.belt - 0.02]] })
-    const wheels = merge([-1, 1].flatMap(s => [-1.42, 1.4].map(z => new THREE.CylinderGeometry(0.33, 0.33, 0.22, 24).rotateZ(Math.PI / 2).translate(s * 0.85, 0.33, z))))
-    const arch = merge([-1, 1].flatMap(s => [-1.42, 1.4].map(z => new THREE.CylinderGeometry(0.41, 0.41, 0.1, 24).rotateZ(Math.PI / 2).translate(s * 0.888, 0.36, z))))
-    const hub = merge([-1, 1].flatMap(s => [-1.42, 1.4].flatMap(z => [0, 1, 2, 3, 4].map(k => new THREE.BoxGeometry(0.02, 0.46, 0.06).rotateX(k * 0.628).translate(s * 0.962, 0.33, z)))))
-    const paint = patch(new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0.5, clearcoat: 1, clearcoatRoughness: 0.06, side: THREE.DoubleSide }), { key: 'carpaint', lamps: true })
-    const glass = patch(new THREE.MeshStandardMaterial({ color: 0x07090c, roughness: 0.05, metalness: 0.2, side: THREE.DoubleSide }), { key: 'carglass' })
-    const mk = (g: THREE.BufferGeometry, m: THREE.Material, sh = false) => {
-      const im = new THREE.InstancedMesh(g, m, n)
-      im.frustumCulled = false
-      im.castShadow = sh
-      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-      this.carMeshes.push(im); this.group.add(im)
-      return im
-    }
-    const r = rng(8), parked: THREE.Matrix4[] = []
+    const r = rng(8), models = CARS.map(makeCar)
+    // 車種の割合: 軽、コンパクト、セダン、ミニバン、SUV、軽トラック、タクシー
+    const pick = (w: number[]) => { let v = r(); return Math.max(0, w.findIndex(q => (v -= q) < 0)) }
+    const MOVE = [0.28, 0.24, 0.1, 0.13, 0.1, 0.06, 0.09], PARK = [0.32, 0.25, 0.1, 0.14, 0.1, 0.09, 0]
+    const pal = [0xe4e4e0, 0xe4e4e0, 0xe4e4e0, 0x9b9fa3, 0x9b9fa3, 0x191b1f, 0x191b1f, 0x3d4247, 0x1f3353, 0x6d1a16, 0x7fa3ad, 0xb9a98a, 0x6b7a54, 0xc98d8f]
+    const tint = (t: number) => new THREE.Color(CARS[t]!.kind === 'truck' ? (r() < 0.85 ? 0xe4e4e0 : 0x9b9fa3) : CARS[t]!.kind === 'taxi' ? [0x14161a, 0xe4e4e0, 0x24476b][Math.floor(r() * 3)]! : pal[Math.floor(r() * pal.length)]!)
+    const run = models.map(() => [] as THREE.Color[]), still = models.map(() => [] as { m: THREE.Matrix4; c: THREE.Color }[])
+    for (let i = 0; i < n; i++) { const t = pick(MOVE); this.kinds.push({ t, i: run[t]!.length }); run[t]!.push(tint(t)) }
     for (const p of [...parkingSpots(420), ...PARKED]) {
-      parked.push(M4(p.x, height(p.x, p.z), p.z, 1, 1, 1, p.a))
-      addCollider(p.x, p.z, 1.9, 4.8, p.a)
+      const t = pick(PARK), s = CARS[t]!
+      still[t]!.push({ m: M4(p.x, height(p.x, p.z), p.z, 1, 1, 1, p.a), c: tint(t) })
+      addCollider(p.x, p.z, s.W + 0.15, s.L + 0.1, p.a)
     }
-    const b = mk(merge([body, cap(2.3, 1), cap(2.3, -1)].map((g) => { const q = g.index ? g.toNonIndexed() : g; q.deleteAttribute('uv'); return q })), paint, true)
-    const pal = [0x15181d, 0x8d9299, 0xc9cbcd, 0x1d2b40, 0x4a1512, 0x2c3032]
-    for (let i = 0; i < n; i++) b.setColorAt(i, new THREE.Color(pal[Math.floor(r() * 6)]!))
-    const tire = simpleMat(0x08080a, 0.8)
-    const alloy = simpleMat(0x8a8d92, 0.35, 0.8)
-    mk(cabin, glass); mk(wheels, tire); mk(arch, tire); mk(hub, alloy)
-    const pb = instanced(b.geometry, paint, parked, true)
-    parked.forEach((_, i) => pb.setColorAt(i, new THREE.Color(pal[Math.floor(r() * 6)]!)))
-    const pc = [pb, instanced(cabin, glass, parked), instanced(wheels, tire, parked), instanced(arch, tire, parked), instanced(hub, alloy, parked)]
-    pc.forEach((o, i) => cullers.add(o, i < 2 ? 700 : 150))
-    this.group.add(...pc)
-    mk(merge([-1, 1].map(s => new THREE.BoxGeometry(0.4, 0.09, 0.06).translate(s * 0.58, 0.68, 2.37))), glowMat(0xfff0dc, 14))
-    mk(new THREE.BoxGeometry(1.6, 0.06, 0.06).translate(0, 0.78, -2.37), glowMat(0xff2412, 5))
+    models.forEach((o, t) => {
+      const lit = carMaterial(o.c, o.tex, 1), off = carMaterial(o.c, o.tex, 0)
+      const mk = (g: THREE.BufferGeometry, m: THREE.Material, ms: THREE.Matrix4[], cs: THREE.Color[]) => {
+        const im = instanced(g, m, ms, true)
+        cs.forEach((c, i) => im.setColorAt(i, c))
+        im.frustumCulled = false
+        this.group.add(im)
+        return im
+      }
+      const at = run[t]!.map(() => new THREE.Matrix4())
+      this.cc.push(at.length ? [cullers.add(mk(o.near, lit, at, run[t]!), 45, true), cullers.add(mk(o.far, lit, at, run[t]!), 1100, true, 45)] : [])
+      const s = still[t]!
+      if (!s.length) return
+      cullers.add(mk(o.near, off, s.map(q => q.m), s.map(q => q.c)), 45)
+      cullers.add(mk(o.far, off, s.map(q => q.m), s.map(q => q.c)), 500, false, 45)
+    })
   }
 
   update(t: number, dt: number) {
@@ -199,24 +118,25 @@ export class Life {
         p.set(w.x, walkHeight(w.x, z), z)
         q.setFromAxisAngle(up, (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x)))
       }
-      m.compose(p, q, sc.set(w.s, w.s, w.s)).toArray(this.wc.src, i * 16)
+      this.walk.set(i, m.compose(p, q, sc.set(w.s, w.s, w.s)))
     })
 
     this.folk.forEach(({ m: w, s }, i) => {
       w.step(dt)
-      m.compose(p.set(w.x, walkHeight(w.x, w.z), w.z), q.setFromAxisAngle(up, w.a), sc.set(s, s, s)).toArray(this.wc.src, (this.walkers.length + i) * 16)
+      this.walk.set(this.walkers.length + i, m.compose(p.set(w.x, walkHeight(w.x, w.z), w.z), q.setFromAxisAngle(up, w.a), sc.set(s, s, s)))
     })
 
     const D = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
     const put = (i: number, x: number, y: number, z: number, a: number) => {
       m.compose(p.set(x, y, z), q.setFromAxisAngle(up, a), sc.set(1, 1, 1))
-      for (const k of this.cc) m.toArray(k.src, i * 16)
+      const kd = this.kinds[i]!, c = CARS[kd.t]!, hl = c.L / 2 + 0.05, hw = c.W / 2 - 0.2, dim = U.uNight.value < 0.1 ? -60 : 0 // 昼は光をにじませない
+      for (const k of this.cc[kd.t]!) m.toArray(k.src, kd.i * 16)
       const fx = Math.sin(a), fz = Math.cos(a), b = this.head0 + i * 4
       for (const s of [0, 1]) {
-        const o = s ? 0.6 : -0.6
-        gp.setXYZ(b + s, x + fx * 2.5 + fz * o, y + 0.68, z + fz * 2.5 - fx * o)
-        gp.setXYZ(b + 2 + s, x - fx * 2.5 + fz * o, y + 0.78, z - fz * 2.5 - fx * o)
+        const o = s ? hw : -hw
+        gp.setXYZ(b + s, x + fx * hl + fz * o, y + dim + (c.hl[2] + c.hl[3]) / 2, z + fz * hl - fx * o)
+        gp.setXYZ(b + 2 + s, x - fx * hl + fz * o, y + dim + (c.tl[2] + c.tl[3]) / 2, z - fz * hl - fx * o)
       }
     }
     this.cars.forEach((c, i) => {
@@ -311,8 +231,7 @@ export class Tram {
       for (let i = 0; i < 9; i++) { const s = r() < 0.6 ? -1 : 1, x = -L / 2 + 1.6 + Math.floor(r() * 22) * 0.85; if (car !== 0 || Math.abs(x) > 1.6) ms.push(M4(x, -0.36, s * 1.12, 1, 0.95, 1, s > 0 ? Math.PI : 0)) }
       if (car === 0) ms.push(M4(1.1, -0.42, -1.02, 1, 0.95, 1, Math.PI + 0.35), M4(3.95, -0.4, -1.02, 1, 0.98, 1, Math.PI - 0.2), M4(4.6, -0.5, -1.02, 1, 0.95, 1, Math.PI + 0.5))
       for (let i = 0; i < 2; i++) st.push(M4((i ? 1 : -1) * (5 + r() * 3), 0, -0.5, 1, 1, 1, Math.PI))
-      const hm = humanMat(false, 0.25)
-      g.add(instanced(...people('stand', hm, ms.length + st.length), [...ms, ...st]))
+      g.add(new Crowd('stand', [...ms, ...st], { env: 0.25, still: true }).group)
     }
     for (const e of [-1, 1]) { const o = new THREE.Mesh(unit, glowMat(e > 0 ? 0xfff0dc : 0xff3018, 8)); o.position.set(e * (1.5 * L + 1), 0.6, 0); o.scale.set(0.05, 0.1, 2); t.add(o) }
     this.group.add(t)

@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch, type GlowField } from './atmosphere'
 import { lid, parts, type P2, type Part } from './buildings'
-import { facadeMaterial, glowMat, simpleMat } from './city'
+import { glowMat, simpleMat } from './city'
+import { townMaterial } from './town'
 import { coralMat, proc } from './crossing'
 import { Kit, board, frame, textMat, textTexture } from './landmarks'
 import { EXTRA_LAMPS } from './roads'
@@ -39,7 +40,7 @@ export function makeMarket(glow: GlowField) {
   const g = new THREE.Group(), k = new Kit(), glass: Part[] = [], r = rng(611), noCast = new Set<THREE.Material>()
   arcade(g, k, glow, r, noCast)
   market(g, k, glow, r, glass)
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), glass))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
   const built = k.build()
   for (const m of built) if (noCast.has(m.material as THREE.Material)) m.castShadow = false
   g.add(...built)

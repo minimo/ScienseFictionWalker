@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { GlowField } from './atmosphere'
 import { POLYS, RECTS } from './buildings-data'
 import { nearestRoad } from './roads'
-import { M4, facadeMaterial, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
+import { townMaterial, type House } from './town'
+import { M4, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
 import { SDF, VILLAGES, addCollider, bytes, height, rng } from './world'
 
 export type P2 = [number, number]
@@ -57,7 +58,7 @@ export function makeBuildings(glow: GlowField) {
   }
   /** 中層は窓の大きい外壁も混ぜる。shop は 1 階を店にする */
   const seed = (h: number, shop: boolean): Part['s'] => [r(), h > 12 && r() < 0.35 ? (r() < 0.5 ? 0.3 : 0.7) : r() < 0.55 ? 0.9 : r() < 0.75 ? 0.1 : 0.5, shop ? 1 : 0, 0]
-  const signs: Sign[] = [], awn: THREE.Matrix4[] = []
+  const signs: Sign[] = [], awn: THREE.Matrix4[] = [], houses: House[] = []
   const CORE = { x: 120, z: 330 } // 美崎町・大川・730 交差点のあたり
   const shopRoad = (x: number, z: number, reach: number) => (Math.hypot(x - CORE.x, z - CORE.z) < 750 ? nearestRoad(x, z, reach, 3) : null)
   /** 斜面では低い側の地面から立ち上げる */
@@ -80,17 +81,19 @@ export function makeBuildings(glow: GlowField) {
     if (!kind) yard(x, z)
     const m = M4(x, lo, z, w, hi - lo + h, d, ry)
     if (kind) { o.green.push(m); continue }
-    o.box.push({ m, s: seed(h, !!road || mall) })
+    const b: House = { x, z, w, d, ry, lo, hi, h, s: seed(h, !!road || mall), hip: false }
+    o.box.push({ m, s: b.s }); houses.push(b)
     if (road) {
       // 道に面した側に庇と看板
       const lx = road.dx * c - road.dz * s, lz = road.dx * s + road.dz * c, side = Math.abs(lx) / w > Math.abs(lz) / d
       const n = side ? ry + (lx > 0 ? Math.PI / 2 : -Math.PI / 2) : ry + (lz > 0 ? 0 : Math.PI), dep = (side ? w : d) / 2, wid = side ? d : w
+      b.side = n
       const on = (u: number, v: number, y: number, sx: number, sy: number, sz: number, a = 0) => M4(x + Math.cos(n) * u + Math.sin(n) * (dep + v), hi + y, z - Math.sin(n) * u + Math.cos(n) * (dep + v), sx, sy, sz, n + a)
       if (wid > 4 && r() < 0.6) awn.push(on(0, 0.55, 3.0, wid * 0.8, 0.12, 1.1))
       if (wid > 8 && h > 6 && r() < 0.45) signs.push({ m: on((r() - 0.5) * (wid - 7.5), 0.15, 4.6, 6.4, 1.6, 1), k: Math.floor(r() * 8) })
       if (h > 8 && r() < 0.5) signs.push({ m: on((r() < 0.5 ? -1 : 1) * (wid / 2 - 0.4), 0.8, 6, 1.1, 4, 1, Math.PI / 2), k: 8 + Math.floor(r() * 8) })
     }
-    if (h < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) o.hip.push(M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry))
+    if (h < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) { b.hip = true; o.hip.push(M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry)) }
     if (r() < 0.13) glow.add(x, hi + h, z, 0xffb060, 4, 0.8)
   }
   const Q = new Int16Array(bytes(POLYS).buffer)
@@ -100,11 +103,13 @@ export function makeBuildings(glow: GlowField) {
     i += 4 + n * 2
     yard(x, z)
     const { lo, hi } = ground(p)
-    walls(p, lo, hi - lo + h, seed(h, h > 3.5 && !!shopRoad(x, z, 22)), o.wall)
+    const sd = seed(h, h > 3.5 && !!shopRoad(x, z, 22))
+    walls(p, lo, hi - lo + h, sd, o.wall)
+    houses.push({ x, z, w: 0, d: 0, ry: 0, lo, hi, h, s: sd, hip: false, ring: p })
     o.roof.push(lid(p, hi + h))
   }
 
-  const fm = facadeMaterial(), tile = tileMaterial(), roof = simpleMat(ROOF, 0.95), vinyl = simpleMat(0xaab6b4, 0.5)
+  const fm = townMaterial(), tile = tileMaterial(), roof = simpleMat(ROOF, 0.95), vinyl = simpleMat(0xaab6b4, 0.5)
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), wall = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), hip = hipGeometry()
   for (const c of chunks.values()) {
     if (c.box.length) g.add(parts(box, fm, c.box))
@@ -115,5 +120,5 @@ export function makeBuildings(glow: GlowField) {
   }
   g.add(makeSigns(signs, glow), instanced(new THREE.BoxGeometry(1, 1, 1), simpleMat(0x4a2a20, 0.9), awn, true))
   const density = (x: number, z: number) => yards[Math.round((z - SDF.z0) / SDF.s) * SDF.w + Math.round((x - SDF.x0) / SDF.s)]!
-  return { group: g, yards, density }
+  return { group: g, yards, density, houses }
 }

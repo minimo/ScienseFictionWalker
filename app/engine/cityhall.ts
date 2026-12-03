@@ -1,7 +1,9 @@
 import * as THREE from 'three'
 import type { GlowField } from './atmosphere'
 import { lid, parts, type P2, type Part } from './buildings'
-import { facadeMaterial, hipGeometry, simpleMat, tileMaterial } from './city'
+import { hipGeometry, simpleMat, tileMaterial } from './city'
+import { barkMaterial, bushGeometry, leafMaterial, pineGeometry } from './plants'
+import { townMaterial } from './town'
 import { decal, proc } from './crossing'
 import { Kit, board, frame, textMat, textTexture } from './landmarks'
 import { EXTRA_LAMPS } from './roads'
@@ -38,7 +40,7 @@ export function makeCityHall(glow: GlowField) {
   const stone = proc('hallstone', 0.95, '', `{ vec3 n=abs(normalize(cross(dFdx(vWP),dFdy(vWP)))); vec2 q=(n.y>.7?vWP.xz:vec2(n.z>n.x?vWP.x:vWP.z,vWP.y))/vec2(.62,.31); q.x+=.5*step(.5,fract(q.y*.5)); vec2 f=abs(fract(q)-.5);
     diffuseColor.rgb=mix(vec3(.10,.097,.088),vec3(.27,.26,.235),vn(q*3.3)*.7+h21(floor(q))*.3)*(.75+.4*vn(q*21.))*(1.-.5*max(smoothstep(.45,.49,f.x),smoothstep(.43,.48,f.y))*step(n.y,.7)); }`)
   const lawn = proc('halllawn', 0.95, '', 'diffuseColor.rgb=mix(vec3(.045,.085,.02),vec3(.10,.15,.04),vn(vWP.xz*2.1)*.6+vn(vWP.xz*13.)*.4);')
-  const asphalt = simpleMat(0x3a3a3a, 0.92), paint = simpleMat(0xb0afa8, 0.85), dark = simpleMat(0x16181a, 0.5), alu = simpleMat(0xb9bcbe, 0.4, 0.4), pale = simpleMat(0x9d998f, 0.9), hedge = simpleMat(0x24451a, 0.95), bloom = simpleMat(0xd0562a, 0.8), steel = simpleMat(0xd4d6d6, 0.4, 0.3)
+  const asphalt = simpleMat(0x3a3a3a, 0.92), paint = simpleMat(0xb0afa8, 0.85), dark = simpleMat(0x16181a, 0.5), alu = simpleMat(0xb9bcbe, 0.4, 0.4), pale = simpleMat(0x9d998f, 0.9), hedge = leafMaterial(), bush = bushGeometry('flower'), steel = simpleMat(0xd4d6d6, 0.4, 0.3)
   asphalt.polygonOffset = paint.polygonOffset = true
   asphalt.polygonOffsetFactor = asphalt.polygonOffsetUnits = -2; paint.polygonOffsetFactor = paint.polygonOffsetUnits = -4
   const ball = new THREE.SphereGeometry(1, 14, 10), rod = new THREE.CylinderGeometry(1, 1, 1, 12)
@@ -138,8 +140,7 @@ export function makeCityHall(glow: GlowField) {
     const e = u0 < 0 ? u1 - 1.35 : u0 + 1.35
     for (let v = A + 0.6; v < (u0 < 0 ? 15 : 22.5); v += 0.55) {
       const h = 0.42 + 0.08 * vnoise(v * 3, u0 * 5 + 99)
-      k.put(hedge, M(e, Y + AH + h * 0.7, v, 0.62, h, 0.42), ball)
-      for (let q = 0; q < 4; q++) k.put(bloom, M(e + (r() - 0.5) * 0.9, Y + AH + h * 1.45 + r() * 0.1, v + (r() - 0.5) * 0.5, 0.045, 0.035, 0.045), ball)
+      k.put(hedge, M(e, Y + AH + h * 0.75, v, 0.62, h, 0.46), bush)
     }
   }
   const path = new THREE.Mesh(lid(([[-3.15, A], [3.15, A], [3.15, 28.5], [-3.15, 28.5]] as P2[]).map(p => at(...p)).reverse(), Y + 0.03), asphalt)
@@ -157,15 +158,13 @@ export function makeCityHall(glow: GlowField) {
   const cloth = [0xe4e4e0, 0x3f86c4, 0xe4e4e0].map(c => simpleMat(c, 0.8))
   ;[4.9, 7.6, 9.6].forEach((u, i) => { k.put(steel, M(u, Y + AH + 5.6, A + 1.2 + i * 0.5, 0.055, 11.4, 0.055), rod); k.put(steel, M(u, Y + AH + 11.4, A + 1.2 + i * 0.5, 0.11, 0.11, 0.11), ball); if (i) k.put(cloth[i]!, M(u + 0.85, Y + AH + 10.2, A + 1.2 + i * 0.5, 1.6, 1.05, 0.02, 0.12)) })
   // 松: 傾いた幹と、平たい枝葉のかたまり
-  const bark = simpleMat(0x3a2a20, 0.95), needle = proc('needle', 0.95, '', 'diffuseColor.rgb=mix(vec3(.012,.030,.010),vec3(.055,.095,.030),vn(vWP.xz*6.+vWP.y*4.)*.6+vn(vWP.xy*23.)*.4);'), tuft = new THREE.IcosahedronGeometry(1, 4), tp = tuft.attributes.position!
-  for (let i = 0; i < tp.count; i++) { const f = 0.72 + 0.5 * vnoise(tp.getX(i) * 5 + 30, tp.getZ(i) * 5 + tp.getY(i) * 4 + 30); tp.setXYZ(i, tp.getX(i) * f, tp.getY(i) * f, tp.getZ(i) * f) }
-  tuft.computeVertexNormals()
+  const bark = barkMaterial(0xb08a74), needle = hedge, tuft = pineGeometry()
   for (const [u, v, h] of [[-9, 21, 5.2], [-11.5, 14.5, 6.4], [-6.4, 17.5, 3.6], [-12.2, 23.6, 4.2], [8.8, 19, 4]] as const) {
     const a = r() * 6.28, lx = Math.cos(a) * 0.22, lz = Math.sin(a) * 0.22
     k.put(bark, M(u + (lx * h) / 2, Y + AH + h / 2 - 0.2, v + (lz * h) / 2, 0.17, h, 0.17, 0, lz, -lx), rod)
     for (let q = 0; q < 9; q++) {
       const b = q * 2.4, t = 0.45 + (q / 9) * 0.6, R = (1.15 - t * 0.6) * h * 0.42, x = u + lx * h * t + Math.cos(b) * R, z = v + lz * h * t + Math.sin(b) * R, y = Y + AH + h * t
-      k.put(needle, M(x, y, z, h * 0.27, h * 0.085, h * 0.25, b), tuft)
+      k.put(needle, M(x, y, z, h * 0.29, h * 0.12, h * 0.27, b), tuft)
       const bx = u + lx * h * t - x, bz = v + lz * h * t - z
       k.put(bark, M(x + bx / 2, y - 0.15, z + bz / 2, 0.06, 0.06, Math.hypot(bx, bz), Math.atan2(bx, bz)))
     }
@@ -188,7 +187,7 @@ export function makeCityHall(glow: GlowField) {
   }
   NO_TREES.push({ x: HALL.x, z: HALL.z, r: 34 }, { x: 110, z: 322, r: 32 }, { x: 158, z: 400, r: 38 })
   for (const [u, v, a] of [[-1.8, 3.5, 3], [-1.1, 3.9, 4.2], [4.2, 2.2, 0.4], [1.3, 12, 3.1], [-1.4, 21, 0.2]] as const) { const [x, z] = at(u, v); CROWD.push({ x, z, a: a + F.ry }) }
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), glass))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
   const built = k.build()
   for (const m of built) if (m.material === paint) m.castShadow = false
   g.add(...built)

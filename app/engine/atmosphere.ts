@@ -314,6 +314,7 @@ export class GlowField {
           float s=dat.x*projectionMatrix[1][1]*uPxH*.5/max(-mv.z,.1);
           float k=min(s/2.2,1.); gl_PointSize=clamp(s,2.2,480.);
           vec3 ins; vC=color*fogExt(wp,ins)*k*mix(.45,1.,uNight);
+          if(dat.y<0.) vC*=smoothstep(.02,.25,uNight); // 街灯は昼に消える
           if(dat.y>0.) vC*=.06+pow(max(sin(uTime*dat.y+position.x*.37),0.),14.);
         }`,
       fragmentShader: `varying vec3 vC; void main(){ float r=length(gl_PointCoord-.5)*2.; if(r>1.)discard;

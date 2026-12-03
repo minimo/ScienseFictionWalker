@@ -2,7 +2,9 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch, type GlowField } from './atmosphere'
 import { lid, parts, walls, type P2, type Part } from './buildings'
-import { M4, facadeMaterial, glowMat, hipGeometry, instanced, paveMaterial, simpleMat, tileMaterial } from './city'
+import { BUS, carMaterial, makeCar } from './cars'
+import { M4, glowMat, hipGeometry, instanced, paveMaterial, simpleMat, tileMaterial } from './city'
+import { townMaterial } from './town'
 import { DOCK, DOCKS, PIER, QUAY, QUAY_RY, STREET_Y, addCollider, height, quaySouth } from './world'
 
 // 主要施設。輪郭は OpenStreetMap、外観は公開写真を見て作ったもので、寸法は見立て。
@@ -80,7 +82,7 @@ export function makeTerminal(glow: GlowField) {
   const under = simpleMat(0xb7b2a4, 0.8)
   under.side = THREE.DoubleSide
   g.add(new THREE.Mesh(lid(ring, Y + H), under))
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), glass))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
 
   // 中央棟: 一段高い平屋根。緑の防水と立ち上がり
   const C = { u: 14, v: -5, w: 66, d: 23, h: 4.6 }
@@ -246,7 +248,7 @@ export function makeBusTerminal(glow: GlowField) {
   const bn = (t: string, y: number) => board(g, textMat(textTexture(t, 1024, 96, '#d9b93c', '#22356e', 62)), M(0, Y + y, D / 2 + 2.06, W - 6, 1.05, 1))
   bn('空港線　川平・米原方面　のりば', H - 0.55); bn('島めぐり　定期観光バス', F1 + 3.35)
   board(g, textMat(textTexture('バスターミナル', 640, 96, '#d6d4cc', '#22356e', 72)), M(-W / 2 - 0.1, Y + 4.25, 0, 6.2, 0.75, 1, -Math.PI / 2))
-  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), facadeMaterial(), win))
+  g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), win))
   for (let q = 0; q < 4; q++) { const [x, z] = at(-W / 2 + 1.6, -6 + q * 4); glow.add(x, Y + 3.3, z, 0xfff0d0, 4, 1) }
 
   // 乗り場: 実際の輪郭の屋根（柱と高さは見立て）
@@ -282,14 +284,11 @@ export function makeBusTerminal(glow: GlowField) {
   return g
 }
 
-let wheel: THREE.BufferGeometry | undefined
+let coach: ReturnType<typeof makeCar> | undefined
+const livery = new Map<number, THREE.Material>()
 /** 路線バス（10.5m）。前は道路側（局所 -v） */
 function bus(k: Kit, M: ReturnType<typeof frame>['M'], u: number, y: number, v: number, color: number) {
-  wheel ??= new THREE.CylinderGeometry(0.48, 0.48, 0.3, 20).rotateZ(Math.PI / 2)
-  const m = busMats
-  m.white ??= simpleMat(0xdcdcd8, 0.4); m.glass ??= simpleMat(0x0c1116, 0.1, 0.3); m.tire ??= simpleMat(0x0a0a0b, 0.9); m.lamp ??= glowMat(0xfff2dc, 1.5)
-  k.put(simpleMat(color, 0.4), M(u, y + 1.75, v, 2.48, 2.5, 10.5)); k.put(m.white, M(u, y + 0.75, v, 2.5, 0.5, 10.52)); k.put(m.white, M(u, y + 3.05, v + 0.6, 1.7, 0.25, 4))
-  for (const s of [-1, 1]) { for (let q = 0; q < 6; q++) k.put(m.glass, M(u + s * 1.245, y + 2.15, v - 4.1 + q * 1.65, 0.04, 1.05, 1.5)); for (const w of [-2.9, 2.7]) k.put(m.tire, M(u + s * 1.12, y + 0.48, v + w, 1, 1, 1), wheel); k.put(m.lamp, M(u + s * 0.9, y + 0.85, v - 5.28, 0.35, 0.18, 0.04)) }
-  k.put(m.glass, M(u, y + 2.0, v - 5.26, 2.3, 1.5, 0.04)); k.put(m.glass, M(u, y + 2.3, v + 5.26, 2, 0.9, 0.04))
+  coach ??= makeCar(BUS)
+  if (!livery.has(color)) livery.set(color, carMaterial(BUS, coach.tex, 0.4, color))
+  k.put(livery.get(color)!, M(u, y, v, 1, 1, 1, Math.PI), coach.near)
 }
-const busMats: { white?: THREE.Material; glass?: THREE.Material; tire?: THREE.Material; lamp?: THREE.Material } = {}

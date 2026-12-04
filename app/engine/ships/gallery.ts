@@ -327,7 +327,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   const S = s.scale, c0 = new THREE.Vector3(...room.c), stop = new THREE.Vector3(hc, fy, 7.6).divideScalar(S).add(c0), reach = (HZ + 2) / S
   const hp = (dz: number, dy = 0) => stop.clone().add(new THREE.Vector3(0, dy, dz))
   s.hangar = {
-    name: `${s.name} 格納庫`, stop,
+    name: '乗船口', stop,
     inn: [hp(-330, 12.5), hp(-200, 7.5), hp(-140), hp(-95), hp(-40)],
     out: [hp(40), hp(95), hp(140), hp(200, 7.5), hp(330, 12.5), ...([[-351, 216, 311], [-618, 216, 0], [-351, 210, -311]] as const).map(a => new THREE.Vector3(...a))],
     inside: q => Math.abs(q.z - stop.z) < reach && Math.abs(q.x - stop.x) < 8 && Math.abs(q.y - stop.y) < 10,

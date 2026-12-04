@@ -106,6 +106,7 @@ function enter(i?: number) {
           <template v-if="!st.flying"><dt>E</dt><dd>トラムの乗り降り / 連絡船の乗船・下船（発着場の光柱の中で）</dd></template>
           <template v-if="st.depart"><dt>R</dt><dd>{{ st.depart }} を宇宙へ出航させる（乗ったままでも行けます）</dd></template>
           <dt>1 – 9, 0</dt><dd>視点を移動</dd>
+          <dt>L</dt><dd>船の展望室へ（押すごとに次の船）</dd>
           <dt>T</dt><dd>時間帯を変える</dd>
           <dt>G</dt><dd>船を glTF で書き出す</dd>
           <dt>C / M / H</dt><dd>シネマ枠 / 消音 / 表示切替</dd>

@@ -18,7 +18,7 @@ import { CABIN, DOOR_IN, Tenders, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
-import { HULL_LAYER, type Ship } from './ships/kit'
+import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
@@ -153,8 +153,7 @@ export class Engine {
     this.r.shadowMap.type = THREE.PCFShadowMap
     this.r.shadowMap.autoUpdate = false // 影は 2 フレームに 1 度、反射パスの先頭で更新する
     el.appendChild(this.r.domElement)
-    this.cam.layers.enable(HULL_LAYER)
-    this.refl.cam.layers.enable(HULL_LAYER)
+    for (let i = 0; i < HULL_LAYERS; i++) { this.cam.layers.enable(HULL_LAYER + i); this.refl.cam.layers.enable(HULL_LAYER + i) }
   }
 
   async build(progress: (t: string, p: number) => void) {
@@ -250,6 +249,35 @@ export class Engine {
     if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.x = -900; this.tram.update(0) } else if (v.alt) { this.pos.set(v.x, v.alt, v.z); const t = VIEWS[3]!; this.takeoff.set(t.x, walkHeight(t.x, t.z), t.z); this.takeoffShip = null } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
     this.setTime(v.preset)
   }
+  /** 展望室の入口で、決まった向き（なければ船首の方）を向く */
+  private faceLounge(s: Ship) {
+    const l = s.lounge!
+    if (l.look) {
+      const d = l.look.clone().sub(l.spawn).transformDirection(s.home)
+      this.tYaw = this.yaw = Math.atan2(-d.x, -d.z)
+    } else {
+      const e = s.home.elements, fx = e[0]! * s.nose, fz = e[2]! * s.nose
+      this.tYaw = this.yaw = Math.atan2(-fx, -fz)
+    }
+    this.tPitch = this.pitch = 0.02
+  }
+  /** L: 展望室を持つ船の展望室へ順に移る（押すごとに次の船。出航中の船でも行ける） */
+  toLounge() {
+    const list = this.fleet.ships.filter(s => s.lounge)
+    if (!list.length) return
+    const i = this.ship ? list.indexOf(this.ship) : -1
+    const s = list[(i >= 0 ? i + 1 : this.loungeAt + 1) % list.length]!
+    this.loungeAt = list.indexOf(s)
+    this.inTram = false; this.boat = null; this.flying = false
+    this.lift = null; this.fade = this.fadeTo = 0
+    this.tilt.identity()
+    this.vel.set(0, 0, 0); this.vy = 0
+    this.ship = s; this.escort = null
+    this.pos.copy(s.lounge!.spawn).applyMatrix4(s.home)
+    this.faceLounge(s)
+    this.say(`${s.name} ${s.lounge!.name}`)
+  }
+  private loungeAt = -1
   shipList() { return this.fleet.catalog.map(c => ({ file: c.file, name: c.name })) }
   async exportShip(i: number) {
     const c = this.fleet.catalog[i]!
@@ -285,7 +313,7 @@ export class Engine {
   nearTram() { return !this.inTram && !this.boat && !this.flying && !this.ship && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60 }
   toggleFly() {
     if (this.lift) return
-    if (this.inLounge()) { this.say('船内では飛べません'); return }
+    if (this.inLounge() || this.inHangar()) { this.say('船内では飛べません'); return }
     if (this.boat) { this.say('連絡艇の上では飛べません'); return }
     if (!this.flying) {
       if (this.inTram) this.toggleTram()
@@ -428,7 +456,7 @@ export class Engine {
     const s = this.ship
     return !!s?.lounge && s.lounge.has(this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert()))
   }
-  /** 連絡船の格納庫の中にいるか */
+  /** 連絡船の乗船口（連絡艇の着く所）にいるか */
   private inHangar() {
     const s = this.ship, H = s?.hangar
     if (!s || !H) return false
@@ -513,11 +541,7 @@ export class Engine {
       if (L.dur - L.t < 0.55) this.fadeTo = 1
       if (k >= 1 && this.fade >= 1) {
         this.ship = L.ship; p.copy(L.deck!); this.lift = null; this.fadeTo = 0
-        if (L.ship.lounge) {
-          // 船首の方を向く
-          const e = L.ship.home.elements, fx = e[0]! * L.ship.nose, fz = e[2]! * L.ship.nose
-          this.tYaw = this.yaw = Math.atan2(-fx, -fz); this.tPitch = this.pitch = 0.02
-        }
+        if (L.ship.lounge) this.faceLounge(L.ship)
         this.say(L.ship.lounge ? `${L.ship.name} ${L.ship.lounge.name}` : `${L.ship.name} に乗船しました`)
       }
     } else {
@@ -546,7 +570,7 @@ export class Engine {
     if (g) return `E：${g.ship.name} に乗船する`
     return this.exit() ? 'E：下船する（光柱で発着場へ降ります）' : ''
   }
-  /** 立っている場所の前にある連絡艇ののりば（発着場か、連絡船の格納庫） */
+  /** 立っている場所の前にある連絡艇ののりば（発着場か、連絡船の乗船口） */
   private berth() {
     if (this.flying || this.inTram || this.boat || this.lift) return null
     return this.tenders.near(this.pos, this.ship)
@@ -561,14 +585,14 @@ export class Engine {
       this.tYaw = this.yaw += this.boatYaw(b)
       const out = b.outside()
       if (st.at === 1) {
-        // 格納庫の甲板へ。立ち位置は停泊時の船の座標で持つ
+        // 船の乗船口へ。立ち位置は停泊時の船の座標で持つ
         this.ship = b.ship; this.escort = null
         if (b.ship.away) out.applyMatrix4(b.ship.deltaInv)
         this.pos.copy(out)
       } else this.pos.copy(out).setY(STREET_Y)
       this.vel.set(0, 0, 0); this.vy = 0
       this.boat = null
-      this.say(`${b.stopName(st.at)} に降りました`)
+      this.say(st.at === 1 ? `${b.ship.name} に乗船しました` : `${b.stopName(st.at)} に降りました`)
       return
     }
     const n = this.berth()
@@ -607,6 +631,7 @@ export class Engine {
       if (e.code === 'KeyE') this.use()
       if (e.code === 'KeyF') this.toggleFly()
       if (e.code === 'KeyR') this.depart()
+      if (e.code === 'KeyL') this.toLounge()
       if (e.code === 'KeyC') this.cine = !this.cine
       if (e.code === 'KeyM') this.audio.toggle()
     })
@@ -739,8 +764,12 @@ export class Engine {
     this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
     // 展望室の中では、内面のディスプレイに船外の景色が映る。船体を描かずに外をそのまま見せる
     const inside = this.inLounge()
-    if (inside) this.cam.layers.disable(HULL_LAYER); else this.cam.layers.enable(HULL_LAYER)
+    // 隠すのは乗っている船の船体だけ（ほかの船は外の景色として見える）
+    for (const s of this.fleet.ships) if (s.layer) { if (inside && s === this.ship) this.cam.layers.disable(s.layer); else this.cam.layers.enable(s.layer) }
     for (const s of this.fleet.ships) s.lounge?.shade(inside && s === this.ship)
+    // 船内の仕掛け（自動扉など）。立っている位置は停泊時の船の座標で渡す
+    const here = this.ship ? this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(this.ship.home).invert()) : null
+    for (const s of this.fleet.ships) s.lounge?.tick?.(s === this.ship ? here : null, inside && s === this.ship, dt)
     updateGrass(this.grass, c, this.cam.fov)
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
@@ -775,7 +804,7 @@ export class Engine {
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
     if (this.lift) return `${this.lift.ship.name} 乗船口　高度 ${alt(this.cam.position.y - 1.68)}`
-    if (this.inHangar()) return `${this.ship!.hangar!.name}　高度 ${alt(this.worldPos().y)}`
+    if (this.inHangar()) return `${this.ship!.name} ${this.ship!.hangar!.name}　高度 ${alt(this.worldPos().y)}`
     if (this.inLounge()) return `${this.ship!.name} ${this.ship!.lounge!.name}　高度 ${alt(this.worldPos().y)}`
     if (this.ship) return `${this.ship.name} 船上　高度 ${alt(this.worldPos().y)}`
     if (this.flying) {

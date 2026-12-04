@@ -4,7 +4,7 @@ import { M4, glowMat } from '../city'
 import { Kit, textTexture } from '../landmarks'
 import { Crowd } from '../people'
 import { rng } from '../world'
-import { HULL_LAYER, type Ship } from './kit'
+import { HULL_LAYER, HULL_LAYERS, type Ship } from './kit'
 
 /**
  * 展望ドーム: 船体の中の大きな球の空間と、その中に浮かぶ島。
@@ -206,13 +206,13 @@ export function shellOf(g: THREE.BufferGeometry) {
 }
 
 /**
- * m 単位・部屋の原点基準で作った部品を船の座標（原点を c に置き、縮尺 1/S）へ移して船に載せ、s.lounge を設定する。
- * spawn は乗船して出る位置、has は部屋の中かどうか（どちらも m 単位・部屋の原点基準）
+ * m 単位・部屋の原点基準で作った部品を船の座標（原点を c に置き、Y 軸まわりに ry 回し、縮尺 1/S）へ移して船に載せ、s.lounge を設定する。
+ * spawn は乗船して出る位置、look はそこで向く点（省くと船首を向く）、has は部屋の中かどうか（どちらも m 単位・部屋の原点基準）
  */
-export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, number, number]; spawn: THREE.Vector3; has: (q: THREE.Vector3) => boolean; ticker: Ticker; name: string }) {
-  const S = s.scale
+export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, number, number]; ry?: number; spawn: THREE.Vector3; look?: THREE.Vector3; tick?: (p: THREE.Vector3 | null, inside: boolean, dt: number) => void; has: (q: THREE.Vector3) => boolean; ticker: Ticker; name: string }) {
+  const S = s.scale, ry = o.ry ?? 0
   for (const t of o.ticker.parts) { t.castShadow = false; t.userData.lite = true; parts.push(t) }
-  const L = new THREE.Matrix4().makeTranslation(...o.c).multiply(new THREE.Matrix4().makeScale(1 / S, 1 / S, 1 / S)), m = new THREE.Matrix4()
+  const L = new THREE.Matrix4().makeTranslation(...o.c).multiply(new THREE.Matrix4().makeRotationY(ry)).multiply(new THREE.Matrix4().makeScale(1 / S, 1 / S, 1 / S)), m = new THREE.Matrix4()
   for (const p of parts) {
     if (!(p instanceof THREE.Mesh)) continue
     if (p instanceof THREE.InstancedMesh) {
@@ -231,11 +231,15 @@ export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, num
   s.lounge = {
     name: o.name,
     spawn: o.spawn.clone().applyMatrix4(L),
-    has: p => o.has(q.copy(p).sub(c).multiplyScalar(S)),
+    look: o.look?.clone().applyMatrix4(L),
+    has: p => o.has(q.copy(p).sub(c).applyAxisAngle(Y_AXIS, -ry).multiplyScalar(S)),
     shade: on => casts.forEach(p => (p.castShadow = on)),
+    tick: o.tick,
     ticker: o.ticker,
   }
 }
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0)
 
 /** 掲示板で案内の頭に付ける船名（日本語・英語・中国語） */
 export const TAGS: Record<number, [string, string, string]> = {
@@ -243,6 +247,7 @@ export const TAGS: Record<number, [string, string, string]> = {
   3: ['LN-003 グランドアーク', 'LN-003 GRAND ARC', 'LN-003 大弧号'],
   11: ['C1 アンヴィル', 'C1 ANVIL', 'C1 铁砧号'],
   303: ['T-03 モノリス', 'T-03 MONOLITH', 'T-03 巨碑号'],
+  707: ['M-7 メリディアン', 'M-7 MERIDIAN', 'M-7 子午号'],
 }
 
 /** 段階ごとの船内案内（日本語・英語・中国語の順に流す） */
@@ -335,7 +340,8 @@ export class Ticker {
   }
 }
 
-/** 展望室を持つ船は、展望室以外の部品（と、外からだけ見せる部屋の部品 userData.hide）を HULL_LAYER に移す（展望室の中にいる間はカメラから外す） */
-export function hullLayer(s: Ship) {
-  for (const o of s.group.children) if (!o.userData.room || o.userData.hide) o.traverse(c => c.layers.set(HULL_LAYER))
+/** 展望室を持つ船は、展望室以外の部品（と、外からだけ見せる部屋の部品 userData.hide）を船ごとのレイヤー（HULL_LAYER + i）に移す（その船の展望室の中にいる間だけカメラから外す） */
+export function hullLayer(s: Ship, i: number) {
+  s.layer = HULL_LAYER + (i % HULL_LAYERS)
+  for (const o of s.group.children) if (!o.userData.room || o.userData.hide) o.traverse(c => c.layers.set(s.layer))
 }

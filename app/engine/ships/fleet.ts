@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
 import { DOME, addDome, hullLayer } from './lounge'
-import { CARGO, MONO, addCargo, cargoCut } from './cargo'
+import { ANVIL, MERIDIAN, MONOLITH, addDomeShip, boardCut } from './domes'
 import { GALLERY, addGallery } from './gallery'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
@@ -198,7 +198,7 @@ export function shipC1() {
   ])
   s.hull(body, {
     color: 0xb9bfcc, trim: 0xff9440, panel: 34, under: 0xff8a3c, underI: 0.55, band: [-262, 12, 0xd87a35],
-    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2], cargoCut(CARGO, 6)],
+    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2], boardCut(ANVIL, 6)],
     ...markings([
       { box: [-236, 202, -130, 260], text: 'C1', color: '#23262e' },
       { box: [-112, 226, -12, 252], text: 'ANVIL', color: '#2b2f38' },
@@ -241,7 +241,7 @@ export function shipC1() {
   s.radiators(-600, 312, 210, 34, 108, 16)
   for (const z of [-1, 1]) s.headlight([1084, 160, z * 6], 6, 1400, 0xf2f4ff, 0.36)
   s.finish()
-  addCargo(s, CARGO)
+  addDomeShip(s, ANVIL)
   return s
 }
 
@@ -321,17 +321,17 @@ export function ship03() {
   ])
   s.hull(bow, {
     color: 0x66747f, trim: 0xffa050, panel: 40, rough: 0.5, under: 0xffa860, underI: 0.1,
-    cuts: [cargoCut(MONO, 5)], // 格納庫の口（中は cargo.ts）
+    cuts: [boardCut(MONOLITH, 5)], // 乗船口（中は domes.ts）
     // 船名は船首の側面に置く
     ...markings([
       { box: [490, 252, 910, 296], text: 'TRANSIT MONOLITH', color: '#d8dee0' },
       { box: [490, 224, 910, 239], text: 'ORBITAL FREIGHT', color: '#d8dee0' },
     ]),
-  }, { segU: 190, core: false, depth: 2 }) // 船首の中は空き（格納庫と展望ラウンジ）。外殻の厚みは口の縁だけに見せる
+  }, { segU: 190, core: false, depth: 2 }) // 船首の中は空き（乗船口とモノリス・ホール）。外殻の厚みは口の縁だけに見せる
   s.citadel(470, 344, 0, 150, 92, 84, 56) // 小型の艦橋
   for (const z of [-1, 1]) s.headlight([993, 206, z * 150], 9, 1600, 0xf2f4ff, 0.36)
   s.finish()
-  addCargo(s, MONO)
+  addDomeShip(s, MONOLITH)
   return s
 }
 
@@ -394,9 +394,12 @@ export function shipM7() {
     [322, 262, 88, 88, 0, 196, 3], [340, 296, 104, 108, 0, 196, 3.2], [470, 284, 106, 106, 0, 200, 3.2], [580, 236, 98, 90, 0, 208, 3.1],
     [640, 196, 84, 74, 0, 214, 3], [662, 170, 72, 62, 0, 216, 3], [668, 152, 62, 53, 0, 216, 3],
   ])
-  s.hull(stern, { ...skin, plates: 12 }, { segU: 120 })
+  // 右舷（-Z）に乗船口の口（中は domes.ts）。外殻の厚みは口の縁だけに見せる
+  s.hull(stern, { ...skin, plates: 12, cuts: [boardCut(MERIDIAN, 5.5)] }, { segU: 120, core: false, depth: 2 })
   for (const z of [-1, 1]) s.headlight([-626, 292, z * 26], 6, 1500, 0xf2f4ff, 0.36)
-  return s.finish()
+  s.finish()
+  addDomeShip(s, MERIDIAN)
+  return s
 }
 
 /** 軌道塔に接続された円盤型の中継港（約 2600m、遠景） */
@@ -426,9 +429,10 @@ export class Fleet {
   catalog: { file: string; name: string; ship: Ship }[] = []
   shuttles: { o: THREE.Group; r: number; h: number; sp: number; ph: number; cx: number; cz: number; e: number }[] = []
   constructor() {
+    let layers = 0
     const add = (s: Ship, x: number, y: number, z: number, ry: number) => {
       this.ships.push(s.place(x, y, z, ry))
-      if (s.lounge) hullLayer(s)
+      if (s.lounge) hullLayer(s, layers++)
       this.group.add(s.group)
     }
     // 連絡船は移動する都市。拡大率は各船のコンストラクタ、y は接地脚が海面に届く高さ（脚の下端 × 拡大率）

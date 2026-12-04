@@ -21,27 +21,34 @@ type P3 = readonly [number, number, number]
  * 航路（格納庫を持つ連絡船ごと）: spots は発着場で艇が降りる場所（艇ごとに 1 か所、地面の x, z）、
  * out は発着場の上空から船の近くまでの往路、back は船の近くから発着場の上空までの復路（世界座標）。
  * どちらも LN-057 の船底より下を南へ抜けてから昇る。
- * 降りる場所は発着場（中心 PAD、半径 58m）の上に、半径 40m の円に沿って 60° おきに 6 か所（北の桟橋の付け根は避ける）
+ * 降りる場所は発着場（中心 PAD、半径 58m）の上に、半径 40m の円に沿って 45° おきに 8 か所。2 か所ずつ北東・南東・南西・北西に分け、
+ * 北の桟橋の付け根と、中央の LN-057 の光柱（南へ発つ航路が北西から横切らないよう）を避ける
  */
 const PAD = [160, -380] as const
 const spot = (deg: number): [number, number] => [PAD[0] + 40 * Math.sin((deg * Math.PI) / 180), PAD[1] + 40 * Math.cos((deg * Math.PI) / 180)]
 const ROUTES: Record<string, { spots: [number, number][]; out: P3[]; back: P3[] }> = {
   'LN-003 グランドアーク': {
-    spots: [spot(30), spot(90)],
+    spots: [spot(22.5), spot(67.5)],
     out: [[330, 95, -540], [700, 350, -1300], [2500, 900, -3500]],
     back: [[3300, 800, -3000], [900, 300, -1000], [380, 120, -650]],
   },
   // C1 へは LN-003 の上を越えて行く
   'C1 アンヴィル': {
-    spots: [spot(150), spot(210)],
+    spots: [spot(202.5), spot(247.5)],
     out: [[250, 110, -560], [1400, 1300, -2800], [3600, 2350, -6200]],
     back: [[3900, 2350, -6000], [1600, 1250, -2600], [430, 140, -640]],
   },
-  // T-03 へは LN-057 の船底の下を南へ抜けてから南南西へ。脚の並ぶ西側は避ける
+  // T-03 へは LN-057 の船底の下を南南西へ抜ける（その西に並ぶ脚の間を通る）
   'T-03 モノリス': {
-    spots: [spot(270), spot(330)],
-    out: [[221, 100, -823], [-30, 700, -2600]],
-    back: [[-30, 700, -2600], [221, 110, -823]],
+    spots: [spot(292.5), spot(337.5)],
+    out: [[40, 100, -520], [-30, 700, -2600]],
+    back: [[-30, 700, -2600], [40, 110, -520]],
+  },
+  // M-7 へは LN-003 の北を東へ越え、竹富島の沖から M-7 の船尾の側へ回る
+  'M-7 メリディアン': {
+    spots: [spot(112.5), spot(157.5)],
+    out: [[320, 100, -520], [2500, 1500, -2300]],
+    back: [[2500, 1500, -2200], [420, 130, -560]],
   },
 }
 
@@ -229,8 +236,8 @@ export class Tender {
     this.cycle = this.legs.reduce((k, l) => k + DWELL + l.T, 0)
     this.yaw = Math.atan2(-(out[0]![2] - spot.z), out[0]![0] - spot.x)
   }
-  /** 停泊地の名前（0 発着場 / 1 格納庫） */
-  stopName(i: number) { return i ? this.ship.hangar!.name : '連絡船発着場' }
+  /** 行き先の名前（0 発着場 / 1 連絡船。船の乗船口に着く） */
+  stopName(i: number) { return i ? this.ship.name : '連絡船発着場' }
   /** 今どこにいるか: 停泊中ならその場所 at（0 発着場 / 1 格納庫）と出発までの wait、飛んでいれば区間 leg と経過 run、到着までの eta */
   state() {
     let t = ((this.t % this.cycle) + this.cycle) % this.cycle
@@ -323,6 +330,9 @@ export class Route {
     const want = this.boats.some(b => b.nearHangar()) ? 1 : 0
     this.door += Math.sign(want - this.door) * Math.min(Math.abs(want - this.door), dt * 0.25)
     this.ship.hangar!.open(THREE.MathUtils.smootherstep(this.door, 0, 1))
+    // 展望室から乗船口を描いていない間は、中に停まった艇も描かない
+    const H = this.ship.hangar!, inv = H.hidden ? this.ship.group.matrixWorld.clone().invert() : null
+    for (const b of this.boats) b.group.visible = !inv || !H.inside(b.group.position.clone().applyMatrix4(inv))
   }
   /**
    * のりばで艇を呼ぶ。stop 0 は発着場（boat はそののりばの艇）、1 は格納庫（いちばん早く着く艇）。

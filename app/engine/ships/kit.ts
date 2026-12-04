@@ -162,8 +162,8 @@ o4=instanceMatrix*o4;
 #endif
 vOP=o4.xyz; }`
 
-/** 展望ドームを持つ船の船体を置く描画レイヤー。ドームの中にいる間はカメラから外す */
-export const HULL_LAYER = 3
+/** 展望ドームを持つ船の船体を置く描画レイヤー（船ごとに HULL_LAYER から順に HULL_LAYERS 枚）。ドームの中にいる間は、その船のレイヤーだけカメラから外す */
+export const HULL_LAYER = 3, HULL_LAYERS = 8
 type Tag = 'main' | 'thr' | 'leg' | 'beam' | 'head'
 const q4 = new THREE.Matrix4()
 /** 可動部: 頂点ごとの部品番号で姿勢行列を選ぶ */
@@ -219,19 +219,21 @@ export class Ship {
       l.lite.count = l.size.length - lo; l.lite.visible = l.lite.count > 0
     }
   }
-  /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無 */
+  /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無、tick は毎フレームの更新（p は立っている船の座標。この船にいなければ null） */
   /**
    * 連絡艇が乗り入れる格納庫（船の座標）。stop は艇の着く甲板の点（艇は +Z / -Z どちらかを向いて止まる）。
    * inn は外から stop の手前までの進入路、out は stop を出てから外へ抜ける経路（甲板の高さで指す）。
-   * slow なら艇は格納庫の中で速さを落とす。inside は格納庫の中か、open(0〜1) で扉を開く
+   * slow なら艇は格納庫の中で速さを落とす。inside は格納庫の中か、open(0〜1) で扉を開く。hidden の間は中に停まった艇を描かない（展望室から乗船口を描いていないとき）
    */
-  hangar?: { name: string; stop: THREE.Vector3; inn: THREE.Vector3[]; out: THREE.Vector3[]; slow?: boolean; inside: (q: THREE.Vector3) => boolean; open: (k: number) => void }
+  hangar?: { name: string; stop: THREE.Vector3; inn: THREE.Vector3[]; out: THREE.Vector3[]; slow?: boolean; inside: (q: THREE.Vector3) => boolean; open: (k: number) => void; hidden?: boolean }
   /**
    * 船内の部屋を通すために、内側の構造（機械部の芯と外殻の厚み）を描かず当たり判定からも外す箱（船の座標）。
    * 機械部は box ごと、外殻の厚みは z < hullZ の部分だけ（外板そのものは切り欠きで抜く）
    */
   voids: { box: THREE.Box3; hullZ: number }[] = []
-  lounge?: { name: string; spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void; ticker: { update: (dt: number, stage: string) => void } }
+  /** 船体を置く描画レイヤー（展望室を持つ船は hullLayer() が船ごとに決める） */
+  layer = 0
+  lounge?: { name: string; spawn: THREE.Vector3; look?: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void; tick?: (p: THREE.Vector3 | null, inside: boolean, dt: number) => void; ticker: { update: (dt: number, stage: string) => void } }
   /** 船内の内装。直射光には船の自己影が掛かる（船体の中にあるので、ふだんは日が当たらない） */
   roomMat(color: number, rough = 0.7, metal = 0, pattern = '') {
     return patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide }), {

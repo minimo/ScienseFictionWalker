@@ -522,11 +522,12 @@ export class Engine {
     updateGrass(this.grass, c, this.cam.fov)
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
-    this.r.shadowMap.needsUpdate = first || this.tick % 2 === 1
     if (c.y < 25000 && (first || this.tick % 2 === 0 || turn > 0.035)) {
       this.refl.render(this.r, this.scene, this.cam, c.y > 5.2 ? 4.02 : 0)
       this.reflYaw = this.yaw; this.reflPitch = this.pitch
     }
+    // 影の更新は反射の後に予約する。先に予約すると、建物などを隠した反射の描画で影が作られ、見回すと影が出たり消えたりする
+    this.r.shadowMap.needsUpdate = first || this.tick % 2 === 1
     this.tick++
     this.final.uniforms.uT!.value = this.time
     this.final.uniforms.uCine!.value = this.cine ? 1 : 0

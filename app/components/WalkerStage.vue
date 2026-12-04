@@ -87,7 +87,7 @@ function enter(i?: number) {
           <span>{{ status }}</span>
         </div>
         <template v-else>
-          <button class="go" @click="enter()">離島ターミナルから歩き始める</button>
+          <button class="go" @click="enter()">START</button>
           <ol>
             <li v-for="(v, i) in views" :key="v.name"><button @click="enter(i)"><b>{{ i < 10 ? (i + 1) % 10 : "・" }}</b>{{ v.name }}<small>{{ v.sub }}</small></button></li>
           </ol>

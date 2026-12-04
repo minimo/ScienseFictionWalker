@@ -59,7 +59,7 @@ export function ship057() {
   body.ridges.push([0.035, 0.022, 9], [0.16, 0.03, 4])
   const cuts: Cut[] = [
     [-262, 40, -70, 42, 4, 9, 0.12], [-190, 14, 60, 12, 5, 19, 0.2], [60, 12, 205, 0, 19, 8, 0.15],
-    [100, 45, 262, 24, 1.2, 2.2, 0.35], [190, 20, 285, 9, 0.9, 1.6, 0.5], [296, -14, 324, 4, 4, 9, 0.5],
+    [100, 45, 262, 24, 1.2, 2.2, 0.35], [190, 20, 285, 9, 0.9, 1.6, 0.5], [296, -14, 324, 4, 4, 9, 0],
   ]
   s.hull(body, {
     color: 0xdcdcde, cuts, trim: 0xffd08a, panel: 17, under: 0xffbf80, underI: 0.28, rough: 0.3,
@@ -100,6 +100,8 @@ export function ship057() {
     if (i < 5) { s.glowBox(x, 92 + h * 0.9, z, 1.3, h * 1.8, 1.3, 0xffc98a, 2.6) } else s.cyl([x, 90, z], [x, 92 + h, z], 0.6, 0.3, false, 5)
   }
   s.scatter(body, 0.3, 0.62, 0.22, 0.28, 130, 1.2, 4)
+  // 船首の切り欠きから外殻の外へはみ出す機械部品を取り除く
+  s.trimIf(x => x > 284)
   s.glow(new THREE.TorusGeometry(11, 0.9, 8, 48, 4.4).rotateY(1.2).translate(312, -2, 14), 0xffd08a, 5)
   for (const z of [-5, 5]) s.beam(0, -24, z * 3, -88, 5, 0xffd9a8, 0.55)
   for (const p of [[-320, 34, 0], [328, 0, 0], [-310, 17, 98], [-310, 17, -98]] as const) s.halo([p[0], p[1], p[2]], 0xffffff, 20, 2.2, 1.9)
@@ -175,6 +177,8 @@ export function ship003() {
   s.sphere(500, 152, 0, 15); s.sphere(450, 62, 0, 17); s.sphere(-330, 190, 20, 12)
   s.scatter(body, 0.35, 0.9, 0.2, 0.3, 320, 3, 11)
   s.scatter(body, 0.2, 0.9, 0.62, 0.88, 900, 4, 22)
+  // 船尾の 2 基の推進器（x 464〜544）に食い込む機械部品を取り除く
+  s.trimIf((x, y) => x > 440 && y < 140)
   for (let i = 0; i < 16; i++) s.antenna(60 + s.r() * 260, 206, (s.r() - 0.5) * 60, 30 + s.r() * s.r() * 130)
   for (let i = 0; i < 3; i++) s.beam(20 + i * 14, 28, 20, -60, 5, 0xffc890, 0.4)
   for (const z of [-1, 1]) s.headlight([-456, -24, z * 46], 5, 1800, 0xf2f4ff, 0.36)

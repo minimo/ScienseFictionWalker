@@ -74,7 +74,16 @@ export class Flight {
     this.wash.visible = this.spray.visible = false
     parent.add(this.wash, this.spray)
   }
-  start() { if (this.phase === 'dock') { this.phase = 'out'; this.t = 0 } }
+  /** 帰港して停泊地に戻ったか（到着の案内に使う） */
+  landed = false
+  start() { if (this.phase === 'dock') { this.phase = 'out'; this.t = 0; this.landed = false } }
+  /** 船内の案内を切り替える区切り。label より粗く、到着も含む */
+  stage() {
+    if (this.phase === 'out') return this.t < 17 ? 'go' : this.t < 60 ? 'lift' : this.t < 90 ? 'ignite' : 'climb'
+    if (this.phase === 'space') return 'orbit'
+    if (this.phase === 'back') return this.t > PATH.T - 72 ? 'land' : 'descend'
+    return this.landed ? 'arrive' : ''
+  }
   /** 帰港までの残り秒数 */
   get left() { return this.phase === 'space' ? STAY - this.t + PATH.T : this.phase === 'back' ? PATH.T - this.t : 0 }
   label() {
@@ -89,6 +98,7 @@ export class Flight {
     if (this.t >= end) {
       this.t -= end
       this.phase = this.phase === 'out' ? 'space' : this.phase === 'space' ? 'back' : 'dock'
+      if (this.phase === 'dock') this.landed = true
     }
     const s = this.ship, L = at(PATH.u, PATH.T), H = at(PATH.y, PATH.T), V = at(PATH.v, PATH.T)
     let u = 0, y = 0, pitch = 0, k = 0, thr = 0

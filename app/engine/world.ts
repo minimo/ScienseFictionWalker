@@ -8,6 +8,11 @@ export const LAMP = 32
 export const TOWN = { x0: -2900, x1: 960, sx0: -2830, sx1: 890, depth: 75 }
 /** 離島ターミナルから沖の発着場へ延びる桟橋 */
 export const PIER = { x: 160, w: 7, z0: 2, z1: -340, padZ: -380, padR: 58 }
+/** 沖に停泊する連絡船の光柱の下に浮かぶ洋上発着場（浮桟橋）。上面は STREET_Y */
+export const FLOATS = [
+  { name: 'LN-003 洋上発着場', x: 3867, z: -6590, r: 80 }, // LN-003 グランドアークの光柱 3 本の真下
+]
+export const floatAt = (x: number, z: number, m = 0) => FLOATS.find(f => Math.hypot(x - f.x, z - f.z) < f.r - m)
 /** 離島ターミナルの岸壁（実際の岸壁線。凸な輪郭 [x, z]） */
 export const QUAY = [[-6, 2], [62, -55], [343, -94], [356, 2]] as const
 /** 岸壁の海側の縁 */
@@ -226,6 +231,7 @@ export function walkHeight(x: number, z: number) {
   if (z < PIER.z0 && z > PIER.z1 - 12 && Math.abs(x - PIER.x) < PIER.w) return STREET_Y
   if (z < PIER.z0 && (onQuay(x, z) || onDock(x, z))) return STREET_Y
   if (Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR) return STREET_Y
+  if (floatAt(x, z)) return STREET_Y
   if (Math.abs(x - HALL.x) < 16 && Math.abs(z - HALL.z) < 16) { const h = hallTerrace(x, z); if (h) return STREET_Y + h }
   if (Math.abs(x - MARKET.x) < 26 && Math.abs(z - MARKET.z) < 26) { const h = marketStair(x, z); if (h) return STREET_Y + h }
   const y = height(x, z)
@@ -238,6 +244,7 @@ const onPier = (x: number, z: number) =>
   (z < PIER.z0 + 2 && z > PIER.z1 - 12 && Math.abs(x - PIER.x) < PIER.w - 0.6)
   || onQuay(x, z, 0.8) || onDock(x, z, 0.5)
   || Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR - 1
+  || !!floatAt(x, z, 1)
 
 /** 歩いて立てる場所か（桟橋・岸壁・発着場、または波打ち際より陸側） */
 export const standable = (x: number, z: number) => onPier(x, z) || coast(x, z) >= -46

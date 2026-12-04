@@ -219,7 +219,7 @@ export class Ship {
     }
   }
   /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無 */
-  lounge?: { spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void }
+  lounge?: { name: string; spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void; ticker: { update: (dt: number, stage: string) => void } }
   /** 船内の内装。直射光には船の自己影が掛かる（船体の中にあるので、ふだんは日が当たらない） */
   roomMat(color: number, rough = 0.7, metal = 0, pattern = '') {
     return patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide }), {
@@ -547,7 +547,6 @@ export class Ship {
   trimIf(f: (x: number, y: number, z: number) => boolean) {
     const keep = (m: THREE.Matrix4) => !f(m.elements[12]!, m.elements[13]!, m.elements[14]!)
     this.nur = this.nur.map(l => l.filter(keep))
-    this.legNur = this.legNur.filter(q => keep(q.m))
   }
   /** 放熱フィン列（機関まわりの機械装飾） */
   radiators(x: number, y: number, w: number, h: number, d: number, n: number) {
@@ -557,16 +556,16 @@ export class Ship {
   }
   /** 乱数列だけ進めて形状は捨てる（撤去した構造の後に続く部品の配置を変えないため） */
   discard(f: () => void) {
-    const d = this.dark.length, w = this.white.length, h = this.halos.length, n = this.nur.map(l => l.length)
-    const rg = this.rig.length, ps = this.poses.length, lg = this.legs.length, ln = this.legNur.length
+    const d = this.dark.length, w = this.white.length, wl = this.whiteLeg.length, h = this.halos.length, n = this.nur.map(l => l.length)
+    const rg = this.rig.length, ps = this.poses.length, lg = this.legs.length
     const gl = new Map([...this.glows].map(([k, v]) => [k, v.g.length]))
     f()
-    this.white.length = w
+    this.white.length = w; this.whiteLeg.length = wl
     for (const [k, v] of this.glows) { v.g.length = gl.get(k) ?? 0; if (!v.g.length) this.glows.delete(k) }
     this.nur.forEach((l, i) => (l.length = n[i]!))
     this.dark.length = d
     this.halos.length = h
-    this.rig.length = rg; this.poses.length = ps; this.legs.length = lg; this.legNur.length = ln
+    this.rig.length = rg; this.poses.length = ps; this.legs.length = lg
   }
   /** 艦橋状の積層構造 */
   citadel(x: number, y: number, z: number, w: number, h: number, d: number, n = 46) {
@@ -690,25 +689,24 @@ export class Ship {
   }
   /** 着水脚 */
   leg(a: V3, k: V3, f: V3, r: number, white = false) {
-    if (!this.flight) { this.leg_(a, k, f, r, white); return }
+    if (!this.flight) { const w = this.white.length; this.leg_(a, k, f, r, white); this.whiteLeg.push(...this.white.splice(w)); return }
     // 作った部品を関節ごとに分けて可動部へ移す: 0 腿, 1 脛, 2 接地盤, 3 張出し, 4-5 支柱
     const base = this.poses.length, t = this.tag
     for (let i = 0; i < 6; i++) this.poses.push(new THREE.Matrix4())
     this.tag = 'leg'
-    const d = this.dark.length, n = this.nur.map(l => l.length)
+    const d = this.dark.length
     this.legPart = (i, g, c, p, w) => this.move(base + i, g, c, p, 'leg', w)
     this.leg_(a, k, f, r, white)
     this.legPart = null
-    // 脚の機械部品は後で外殻の整理（trim*）の対象になるので、行列のまま持っておく
-    this.nur.forEach((l, i) => { for (const m of l.splice(n[i]!)) this.legNur.push({ m, kind: i, part: base }) })
     this.dark.length = d
     this.tag = t
     this.legs.push({ base, a, k, f, r, a1: [...a], f1: [...f] })
   }
+  /** 動かない白い脚の外板。小窓のない材質で描く */
+  private whiteLeg: THREE.BufferGeometry[] = []
   private legPart: ((i: number, g: THREE.BufferGeometry, c?: number, p?: number, white?: boolean) => void) | null = null
-  private legNur: { m: THREE.Matrix4; kind: number; part: number }[] = []
-  /** 直前に dark（white なら白い外板）へ積んだ 1 個を関節 i に移す */
-  private toLeg(i: number, white = false) { const l = white ? this.white : this.dark; if (this.legPart) this.legPart(i, l.pop()!, undefined, undefined, white) }
+  /** 直前に dark（white なら白い外板）へ積んだ 1 個を関節 i に移す。脚には窓を描かない */
+  private toLeg(i: number, white = false) { const l = white ? this.white : this.dark; if (!white) noWin(l[l.length - 1]!); if (this.legPart) this.legPart(i, l.pop()!, undefined, undefined, white) }
   private leg_(a: V3, k: V3, f: V3, r: number, white = false) {
     const seg = (p: V3, q: V3, r0: number, r1: number, w: boolean) => {
       const P = new THREE.Vector3(...p), Q = new THREE.Vector3(...q), d = Q.clone().sub(P), L = d.length()
@@ -726,10 +724,13 @@ export class Ship {
       this.cyl([a[0] + o, a[1], a[2] + o], [lerp(k[0], f[0], 0.35) + o, lerp(k[1], f[1], 0.35), lerp(k[2], f[2], 0.35) + o], r * 0.22); this.toLeg(s < 0 ? 4 : 5)
       this.cyl([k[0] + o, k[1], k[2] - o], [f[0] + o * 1.6, f[1] + r * 0.5, f[2] - o * 1.6], r * 0.17); this.toLeg(1)
     }
+    // 脚には建屋のような機械部品を載せない。乱数列だけ進めて、後に続く部品の配置を変えない
+    const nn = this.nur.map(l => l.length)
     for (let i = 0; i < 8; i++) {
       const t = this.r()
       this.put(new THREE.Vector3(lerp(a[0], k[0], t), lerp(a[1], k[1], t), lerp(a[2], k[2], t) + r * (this.r() < 0.5 ? -1 : 1)), new THREE.Vector3(0, 0, 1), r * (0.3 + this.r() * 0.5))
     }
+    this.nur.forEach((l, i) => (l.length = nn[i]!))
     // 接地パッド
     const pad = new THREE.CylinderGeometry(r * 1.5, r * 2.3, r * 0.7, 10).translate(f[0], f[1], f[2])
     this.dark.push(noWin(pad)); this.toLeg(2)
@@ -808,6 +809,11 @@ export class Ship {
       for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) + p.getZ(i), p.getY(i) * 0.08)
       this.group.add(new THREE.Mesh(g, this.whiteMat))
     }
+    if (this.whiteLeg.length) {
+      const g = clean(this.whiteLeg), p = g.attributes.position!, uv = g.attributes.uv!
+      for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) + p.getZ(i), p.getY(i) * 0.08)
+      this.group.add(new THREE.Mesh(g, this.hullMat({ ...(this.whiteMat.userData.hull as HullOpt), windows: false })))
+    }
     for (const { c, p, g, thr } of this.glows.values()) {
       if (!g.length) continue
       const m = glowMat(c, p)
@@ -835,8 +841,6 @@ export class Ship {
       this.small.push(full, lite)
       this.group.add(full, lite)
     })
-    for (const q of this.legNur) this.move(q.part, greebleKits()[q.kind]!.clone().applyMatrix4(q.m))
-    this.legNur = []
     if (this.rig.length) {
       const N = this.poses.length, sets = new Map<string, typeof this.rig>()
       for (const q of this.rig) { const k = `${q.c}_${q.p}_${q.tag}`; sets.set(k, [...(sets.get(k) ?? []), q]) }
@@ -855,7 +859,7 @@ export class Ship {
       add(dark.filter(q => fans.has(part(q))), dm, false)
       // 白い外板の脚: 固定部と同じ割付で外板を張る
       for (const q of white) { const p = q.g.attributes.position!, uv = q.g.attributes.uv!; for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) + p.getZ(i), p.getY(i) * 0.08) }
-      add(white, this.hullMat(this.whiteMat.userData.hull as HullOpt, N), true)
+      add(white, this.hullMat({ ...(this.whiteMat.userData.hull as HullOpt), windows: false }, N), true)
       sets.forEach((l) => {
         const { c, p, tag } = l[0]!
         if (c === undefined) return
@@ -865,7 +869,7 @@ export class Ship {
       })
       this.seatLegs()
     }
-    this.dark = []; this.white = []; this.glows.clear(); this.rig = []
+    this.dark = []; this.white = []; this.whiteLeg = []; this.glows.clear(); this.rig = []
     this.markHot()
     return this
   }

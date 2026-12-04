@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
 import { DOME, addDome, hullLayer } from './lounge'
+import { GALLERY, addGallery } from './gallery'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
 
@@ -175,7 +176,9 @@ export function ship003() {
   for (let i = 0; i < 16; i++) s.antenna(60 + s.r() * 260, 206, (s.r() - 0.5) * 60, 30 + s.r() * s.r() * 130)
   for (let i = 0; i < 3; i++) s.beam(20 + i * 14, 28, 20, -60, 5, 0xffc890, 0.4)
   for (const z of [-1, 1]) s.headlight([-456, -24, z * 46], 5, 1800, 0xf2f4ff, 0.36)
-  return s.finish()
+  s.finish()
+  addGallery(s, GALLERY)
+  return s
 }
 
 /** C1: 二連の巨大リング推進器を持つ貨客船（約 1900m） */
@@ -486,7 +489,7 @@ export class Fleet {
     return p
   }
   update(t: number, dt: number) {
-    for (const f of this.flights) f.update(dt)
+    for (const f of this.flights) { f.update(dt); f.ship.lounge?.ticker.update(dt, f.stage()) }
     const q = new THREE.Vector3()
     for (const s of this.shuttles) {
       const at = (a: number, v: THREE.Vector3) => v.set(s.cx + Math.cos(a) * s.r, s.h + Math.sin(a * 2 + s.ph) * 45, s.cz + Math.sin(a) * s.r * s.e)

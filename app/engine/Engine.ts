@@ -13,6 +13,7 @@ import { inArcade, makeMarket } from './market'
 import { makeBusTerminal, makeTerminal } from './landmarks'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
+import { makeFloats } from './floats'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
@@ -20,7 +21,7 @@ import { HULL_LAYER, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
+import { HALL, PIER, PLACES, TOWN, clamp, coast, floatAt, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
 
 export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean; /** 上空の視点の高度 */ alt?: number; /** 数字キーのない視点（?view=11 以降）。草木の密度には影響させない */ extra?: boolean }
 // yaw: 0 で -Z（南）方向、正で左（東）。π で北
@@ -39,6 +40,7 @@ export const VIEWS: View[] = [
   { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
   { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
   { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
+  { name: 'LN-003 洋上発着場', sub: 'グランドアークの乗船口', x: 3867, z: -6540, yaw: 0, pitch: 0.35, fov: 70, preset: 'golden', extra: true },
 ]
 
 /** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
@@ -167,7 +169,7 @@ export class Engine {
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps)
-    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeFloats(glow), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -409,7 +411,7 @@ export class Engine {
     bot.y = walkHeight(bot.x, bot.z)
     return { ship, top, bot }
   }
-  /** 船内の展望ドームにいるか */
+  /** 船内の展望室（展望ドームなど）にいるか */
   private inLounge() {
     const s = this.ship
     return !!s?.lounge && s.lounge.has(this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert()))
@@ -459,7 +461,7 @@ export class Engine {
     if (this.inTram || this.nearTram()) { this.toggleTram(); return }
     const g = this.gate()
     if (g) {
-      // 展望ドームのある船はその中の島へ、なければ上甲板へ出る
+      // 展望室のある船はその中へ、なければ上甲板へ出る
       const deck = g.ship.lounge ? g.ship.lounge.spawn.clone().applyMatrix4(g.ship.home) : this.deckOn(g.ship, g.top.x, g.top.z)
       if (!deck) { this.say('この船には乗れません'); return }
       this.lift = { ...g, up: true, go: true, t: 0, dur: clamp((g.top.y - this.pos.y) / 24, 4, 14), from: this.pos.clone(), deck }
@@ -497,7 +499,7 @@ export class Engine {
           const e = L.ship.home.elements, fx = e[0]! * L.ship.nose, fz = e[2]! * L.ship.nose
           this.tYaw = this.yaw = Math.atan2(-fx, -fz); this.tPitch = this.pitch = 0.02
         }
-        this.say(L.ship.lounge ? `${L.ship.name} 展望ドーム` : `${L.ship.name} に乗船しました`)
+        this.say(L.ship.lounge ? `${L.ship.name} ${L.ship.lounge.name}` : `${L.ship.name} に乗船しました`)
       }
     } else {
       p.set(L.bot.x, L.top.y + (L.bot.y - L.top.y) * e, L.bot.z)
@@ -653,7 +655,7 @@ export class Engine {
     this.cam.updateMatrixWorld()
     cullers.update(this.cam, this.cam.rotation.y, this.pitch)
     this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
-    // 展望ドームの中では、球の内面のディスプレイに船外の景色が映る。船体を描かずに外をそのまま見せる
+    // 展望室の中では、内面のディスプレイに船外の景色が映る。船体を描かずに外をそのまま見せる
     const inside = this.inLounge()
     if (inside) this.cam.layers.disable(HULL_LAYER); else this.cam.layers.enable(HULL_LAYER)
     for (const s of this.fleet.ships) s.lounge?.shade(inside && s === this.ship)
@@ -690,7 +692,7 @@ export class Engine {
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
     if (this.lift) return `${this.lift.ship.name} 乗船口　高度 ${alt(this.cam.position.y - 1.68)}`
-    if (this.inLounge()) return `${this.ship!.name} 展望ドーム　高度 ${alt(this.worldPos().y)}`
+    if (this.inLounge()) return `${this.ship!.name} ${this.ship!.lounge!.name}　高度 ${alt(this.worldPos().y)}`
     if (this.ship) return `${this.ship.name} 船上　高度 ${alt(this.worldPos().y)}`
     if (this.flying) {
       let best = coast(x, z) > 0 || this.pos.y > 8000 ? '石垣島上空' : '海上', m = 1
@@ -700,6 +702,8 @@ export class Engine {
       }
       return `${best}　高度 ${alt(this.pos.y)}　${Math.round(this.vel.length())} m/s`
     }
+    const fl = floatAt(x, z)
+    if (fl && this.pos.y > 3.8) return fl.name
     if (z < -3 && this.pos.y > 3.8 && coast(x, z) < 0 && x > -10 && x < 360) return Math.abs(x - PIER.x) > 60 && z < quaySouth(x) - 1 || (Math.abs(x - PIER.x) > PIER.w + 1 && z < quaySouth(x) - 1 && z > -140) ? '離島桟橋' : z > quaySouth(x) - 2 && z > -96 ? '離島ターミナル' : z < PIER.z1 + 20 ? '連絡船発着場' : '連絡船桟橋'
     if (Math.hypot(x + 60, z - 88) < 34) return '730交差点'
     if (Math.hypot(x - 145, z - 340) < 54) return '旧市役所'

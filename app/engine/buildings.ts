@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { GlowField } from './atmosphere'
 import { POLYS, RECTS } from './buildings-data'
+import { onTerminal } from './airport'
 import { nearestRoad } from './roads'
 import { townMaterial, type House } from './town'
 import { M4, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
@@ -72,6 +73,7 @@ export function makeBuildings(glow: GlowField) {
   const R = new Int16Array(bytes(RECTS).buffer)
   for (let i = 0; i < R.length; i += 6) {
     const x = R[i]!, z = R[i + 1]!, w = R[i + 2]! / 10, d = R[i + 3]! / 10, ry = R[i + 4]! / 10000, kind = R[i + 5]! & 1, h = (R[i + 5]! >> 1) / 10
+    if (onTerminal(x, z)) continue
     const c = Math.cos(ry), s = Math.sin(ry), o = at(x, z)
     const road = kind || h < 3.5 ? null : shopRoad(x, z, Math.max(w, d) / 2 + 7)
     // アーケード沿いも 1 階は店（看板と庇はアーケード側で作る）
@@ -101,6 +103,7 @@ export function makeBuildings(glow: GlowField) {
     const n = Q[i]!, h = (Q[i + 1]! >> 1) / 10, x = Q[i + 2]!, z = Q[i + 3]!, o = at(x, z)
     const p = Array.from({ length: n }, (_, k): P2 => [x + Q[i + 4 + k * 2]! / 10, z + Q[i + 5 + k * 2]! / 10])
     i += 4 + n * 2
+    if (onTerminal(p.reduce((a, q) => a + q[0], 0) / n, p.reduce((a, q) => a + q[1], 0) / n)) continue
     yard(x, z)
     const { lo, hi } = ground(p)
     const sd = seed(h, h > 3.5 && !!shopRoad(x, z, 22))

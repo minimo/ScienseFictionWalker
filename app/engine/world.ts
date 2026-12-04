@@ -1,5 +1,6 @@
 // ワールドの形状定義。石垣島を実寸で置く（東 = -X、西 = +X、北 = +Z、南の海 = -Z。単位はメートル）。
 // 市街は「海岸線からの距離 d = z - shore(x)」、それ以外は海岸線ポリゴンからの符号付き距離 d（陸が正）で扱う。
+import { AIRPORT_DATA } from './airport-data'
 import { COAST, DEM, SHORE_NODES, SHORE_STEP, SHORE_X0 } from './island-data'
 
 export const STREET_Y = 4
@@ -59,6 +60,24 @@ export const smooth = (a: number, b: number, v: number) => {
   const t = clamp((v - a) / (b - a))
   return t * t * (3 - 2 * t)
 }
+
+// ---- 石垣空港 ----
+const [RAX, RAZ, RBX, RBZ] = AIRPORT_DATA.runway, RLEN = Math.hypot(RBX - RAX, RBZ - RAZ)
+/** 滑走路の中点が原点。u は滑走路に沿って南西（04 側）が正、v は横方向でターミナル側が正。y は造成した地盤の高さ */
+export const AIRPORT = { x: (RAX + RBX) / 2, z: (RAZ + RBZ) / 2, dx: (RBX - RAX) / RLEN, dz: (RBZ - RAZ) / RLEN, len: RLEN, y: 35 }
+export const toField = (x: number, z: number) => ({ u: (x - AIRPORT.x) * AIRPORT.dx + (z - AIRPORT.z) * AIRPORT.dz, v: (x - AIRPORT.x) * AIRPORT.dz - (z - AIRPORT.z) * AIRPORT.dx })
+export const fromField = (u: number, v: number) => ({ x: AIRPORT.x + u * AIRPORT.dx + v * AIRPORT.dz, z: AIRPORT.z + u * AIRPORT.dz - v * AIRPORT.dx })
+/** 平らに造成した範囲（u0, u1, v0, v1）: 滑走路と着陸帯・平行誘導路、エプロン・ターミナル・駐車場 */
+const FIELD_RECTS = [[-1135, 1135, -160, 205], [250, 960, 150, 640]] as const
+/** 造成範囲の縁からの距離（内側は 0） */
+export function fieldGap(x: number, z: number) {
+  const { u, v } = toField(x, z)
+  let g = 1e9
+  for (const [u0, u1, v0, v1] of FIELD_RECTS) g = Math.min(g, Math.hypot(Math.max(u0 - u, 0, u - u1), Math.max(v0 - v, 0, v - v1)))
+  return g
+}
+/** 造成の度合い（造成範囲で 1、縁から 160 m で 0） */
+export const airfield = (x: number, z: number) => (Math.abs(x - AIRPORT.x) > 1500 || Math.abs(z - AIRPORT.z) > 1500 ? 0 : smooth(160, 0, fieldGap(x, z)))
 
 /** 再現性のある乱数 */
 export function rng(seed: number) {
@@ -199,7 +218,9 @@ export function height(x: number, z: number) {
   // 標高格子より細かい起伏を足す
   // 市街は道路と建物が乗るので、標高格子のまま滑らかにしておく
   const town = smooth(-3600, -2900, x) * smooth(2600, 1900, x) * smooth(3000, 2300, z)
-  return STREET_Y + e + (1 - town) * (e > 1 ? Math.min(e, 110) * 0.3 * (fbm(x * 0.005, z * 0.005, 5) - 0.48) : 0)
+  const y = STREET_Y + e + (1 - town) * (e > 1 ? Math.min(e, 110) * 0.3 * (fbm(x * 0.005, z * 0.005, 5) - 0.48) : 0)
+  const f = airfield(x, z)
+  return f > 0 ? lerp(y, AIRPORT.y, f) : y
 }
 
 // ---- 歩行用の当たり判定（向きのある箱を区画ごとに登録する） ----

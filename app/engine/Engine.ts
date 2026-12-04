@@ -22,7 +22,7 @@ import { HULL_LAYER, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
+import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
 
 /** 影の中心を求める作業用 */
 const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
@@ -40,11 +40,11 @@ export const VIEWS: View[] = [
   { name: '川平湾', sub: '島の北西の入り江', x: 1500, z: 13558, yaw: 2.05, pitch: -0.05, fov: 60, preset: 'noon' },
   { name: '平久保崎', sub: '島の最北端', x: -16052, z: 30080, yaw: 3.0, pitch: 0.02, fov: 60, preset: 'noon' },
   { name: '石垣島上空', sub: '島の全景', x: -2500, z: -7000, yaw: 2.98, pitch: -0.82, fov: 66, preset: 'noon', alt: 19000 },
-  { name: '石垣空港', sub: '駐機場と滑走路', x: AIRPORT_VIEW.x, z: AIRPORT_VIEW.z, yaw: AIRPORT_VIEW.yaw, pitch: 0.06, fov: 60, preset: 'golden' },
   { name: '730交差点', sub: '730記念碑', x: -41.6, z: 91.6, yaw: 4.15, pitch: -0.02, fov: 58, preset: 'noon', extra: true },
   { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
   { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
   { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
+  { name: '石垣空港', sub: '駐機場と滑走路', x: AIRPORT_VIEW.x, z: AIRPORT_VIEW.z, yaw: AIRPORT_VIEW.yaw, pitch: 0.06, fov: 60, preset: 'golden' },
 ]
 
 /** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
@@ -792,6 +792,7 @@ export class Engine {
     if (x > -30 && x < 92 && z > 72 && z < 116) return 'バスターミナル'
     if (inTown(x) && d < TOWN.depth) return d < -5 ? '砂浜' : d < 14 ? '遊歩道' : d < 43 ? '海岸通り' : '石垣市街'
     if (isDowntown(x, z)) return '石垣市街'
+    if (fieldGap(x, z) < 60) return '石垣空港'
     let best = '', m = 2200
     for (const p of PLACES) { const k = Math.hypot(p.x - x, p.z - z); if (k < m) { m = k; best = p.name } }
     return best || '石垣島'

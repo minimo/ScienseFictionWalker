@@ -4,7 +4,7 @@ import { patch, type GlowField } from './atmosphere'
 import { cullers } from './lod'
 import { barkMaterial, coconuts, leafMaterial, palmCrown, treeModels } from './plants'
 import { onStrip, roadGap, type Lamp } from './roads'
-import { addCollider, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
+import { addCollider, airfield, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
 
 export const simpleMat = (color: number, rough = 0.8, metal = 0, key = 'simple') =>
   patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }), { key, lamps: true })
@@ -94,7 +94,7 @@ export function makeTrees(spots: { x: number; z: number; r: number; n: number }[
     const a = r() * 6.283, q = Math.sqrt(r()) * s.r, x = s.x + Math.cos(a) * q, z = s.z + Math.sin(a) * q
     // 視点のまわりと、眺めの正面は空けておく
     if (coast(x, z) < 22 || q < 42 || vnoise(x * 0.009, z * 0.009) < 0.42 || blocked(x, z, 2.5)) continue
-    if (onStrip(x, z) || inBusYard(x, z) || NO_TREES.some(q => Math.hypot(q.x - x, q.z - z) < q.r) || roadGap(x, z) < 1.8) continue
+    if (onStrip(x, z) || inBusYard(x, z) || airfield(x, z) > 0.3 || NO_TREES.some(q => Math.hypot(q.x - x, q.z - z) < q.r) || roadGap(x, z) < 1.8) continue
     const y = height(x, z)
     const k = 0.6 + r() * 0.8
     const m = M4(x, y - 0.1, z, k, k * (0.8 + r() * 0.4), k, r() * 6.28)

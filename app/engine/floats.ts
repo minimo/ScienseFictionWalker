@@ -1,12 +1,11 @@
 import * as THREE from 'three'
 import type { GlowField } from './atmosphere'
 import { M4, glowMat, instanced, paveMaterial, simpleMat } from './city'
-import { textTexture } from './landmarks'
-import { FLOATS, STREET_Y } from './world'
+import { FLOATS, STREET_Y, berthGap } from './world'
 
 /**
  * 沖の連絡船の光柱の下に浮かぶ洋上発着場（浮桟橋）。上面は STREET_Y。
- * 縁は手すりで囲み、北（島の側）は連絡艇の着く口として空けておく
+ * 縁は手すりで囲み、連絡艇ののりば（BERTHS）の口だけ空ける
  */
 export function makeFloats(glow: GlowField) {
   const g = new THREE.Group(), unit = new THREE.BoxGeometry(1, 1, 1)
@@ -28,7 +27,7 @@ export function makeFloats(glow: GlowField) {
     const n = Math.round((2 * Math.PI * f.r) / 5), rr = f.r - 1
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2
-      if (Math.cos(a) > 0.99) continue
+      if (berthGap(f.x, f.z, a, rr)) continue
       const x = f.x + Math.sin(a) * rr, z = f.z + Math.cos(a) * rr, l = (2 * Math.PI * rr) / n + 0.05
       rail.push(M4(x, Y + 0.55, z, 0.07, 1.1, 0.07), M4(x, Y + 1.1, z, l, 0.06, 0.06, a), M4(x, Y + 0.6, z, l, 0.06, 0.06, a))
       if (i % 4 === 0) { bol.push(M4(x - Math.sin(a) * 0.8, Y + 0.5, z - Math.cos(a) * 0.8, 0.18, 1, 0.18)); glow.add(x - Math.sin(a) * 0.8, Y + 1, z - Math.cos(a) * 0.8, 0xa8d4ff, 4, 1) }
@@ -39,7 +38,7 @@ export function makeFloats(glow: GlowField) {
       m.position.set(f.x, Y + 0.025, f.z)
       g.add(m)
     }
-    // 北の口の脇の待合（屋根・柱・長椅子）と案内板
+    // 北の口の脇の待合（屋根・柱・長椅子）
     const sz = f.z + f.r - 16
     for (const sx of [-1, 1]) {
       const cx = f.x + sx * 18
@@ -48,10 +47,6 @@ export function makeFloats(glow: GlowField) {
       for (const [dx, dz] of [[-7, -2.5], [7, -2.5], [-7, 2.5], [7, 2.5]] as const) whites.push(M4(cx + dx, Y + 1.8, sz + dz, 0.25, 3.6, 0.25))
       for (const dz of [-1, 1.2]) { woods.push(M4(cx, Y + 0.45, sz + dz, 10, 0.08, 0.5)); box.push(M4(cx, Y + 0.22, sz + dz, 9.6, 0.44, 0.4)) }
     }
-    // 口の上に渡した案内板（表裏とも読めるよう 2 枚）
-    const sgz = f.z + f.r - 6, sm = new THREE.MeshBasicMaterial({ map: textTexture(f.name, 1280, 200, '#14171c', '#ffd9a8', 104), color: new THREE.Color(1.4, 1.4, 1.4) })
-    box.push(M4(f.x - 4.7, Y + 2.25, sgz, 0.3, 4.5, 0.3), M4(f.x + 4.7, Y + 2.25, sgz, 0.3, 4.5, 0.3), M4(f.x, Y + 3.9, sgz, 9.6, 1.6, 0.12))
-    for (const ry of [0, Math.PI]) { const m = new THREE.Mesh(new THREE.PlaneGeometry(9, 1.4), sm); m.rotation.y = ry; m.position.set(f.x, Y + 3.9, sgz + (ry ? -0.07 : 0.07)); g.add(m) }
   }
   g.add(
     instanced(unit, dark, rail, true), instanced(unit, glowMat(0xa8d4ff, 3), bol), instanced(unit, dark, box, true),

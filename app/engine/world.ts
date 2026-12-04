@@ -12,6 +12,17 @@ export const PIER = { x: 160, w: 7, z0: 2, z1: -340, padZ: -380, padR: 58 }
 export const FLOATS = [
   { name: 'LN-003 洋上発着場', x: 3867, z: -6590, r: 80 }, // LN-003 グランドアークの光柱 3 本の真下
 ]
+/**
+ * 連絡艇ののりば。発着場（中心 x, z、半径 r）の縁の、角度 a（x = sin a, z = cos a）の位置に横付けする。
+ * 手すりはその前後を空ける
+ */
+export const BERTHS = [
+  { name: '連絡船発着場', x: PIER.x, z: PIER.padZ, r: PIER.padR, a: 1.3 },
+  { name: 'LN-003 洋上発着場', x: 3867, z: -6590, r: 80, a: 0 },
+]
+/** 発着場 (x, z) の縁の角度 a が、のりばの口（幅 ±18m）に入っているか */
+export const berthGap = (x: number, z: number, a: number, r: number) =>
+  BERTHS.some(b => b.x === x && b.z === z && Math.abs(Math.atan2(Math.sin(a - b.a), Math.cos(a - b.a))) * r < 18)
 export const floatAt = (x: number, z: number, m = 0) => FLOATS.find(f => Math.hypot(x - f.x, z - f.z) < f.r - m)
 /** 離島ターミナルの岸壁（実際の岸壁線。凸な輪郭 [x, z]） */
 export const QUAY = [[-6, 2], [62, -55], [343, -94], [356, 2]] as const

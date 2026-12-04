@@ -1,7 +1,7 @@
 // 環境音（すべて WebAudio で合成）: 波・風・船の低周波・足音
 export class Ambience {
   ctx?: AudioContext
-  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private roar!: GainNode; private tram!: GainNode
+  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private roar!: GainNode; private tram!: GainNode; private siren?: GainNode
   private noise!: AudioBuffer
   muted = false
   start() {
@@ -34,6 +34,32 @@ export class Ambience {
     if (!this.ctx) return
     const t = this.ctx.currentTime
     this.wave.gain.setTargetAtTime(wave, t, 0.6); this.hum.gain.setTargetAtTime(hum, t, 0.8); this.tram.gain.setTargetAtTime(tram, t, 0.4)
+  }
+  /** 発進前の警報。ビー、ビーと低く鳴る警報ブザー（使うときに作る） */
+  alarm(g: number) {
+    const c = this.ctx
+    if (!c || (!this.siren && g < 1e-3)) return
+    if (!this.siren) {
+      const out = (this.siren = c.createGain()); out.gain.value = 0
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 0.7
+      const sh = c.createWaveShaper(), k = new Float32Array(1024)
+      for (let i = 0; i < k.length; i++) { const x = i / 511.5 - 1; k[i] = Math.tanh(x * 2.2) }
+      sh.curve = k
+      for (const [d, a] of [[0.5, 0.45], [1, 0.4], [1.007, 0.3]] as const) {
+        const o = c.createOscillator(), og = c.createGain(); o.type = 'sawtooth'; o.frequency.value = 190 * d
+        og.gain.value = a; o.connect(og).connect(sh); o.start()
+      }
+      // ビー、ビーと断続させる（0.6 秒鳴って 0.6 秒止まる）。切り替えの角は丸めてプツ音を防ぐ
+      const gate = c.createGain(); gate.gain.value = 0.5
+      const sq = c.createOscillator(), sm = c.createBiquadFilter(), sd = c.createGain()
+      sq.type = 'square'; sq.frequency.value = 1 / 1.2; sm.type = 'lowpass'; sm.frequency.value = 40; sd.gain.value = 0.5
+      sq.connect(sm).connect(sd).connect(gate.gain); sq.start()
+      // 港に響く残響の代わりに少し遅れた音を重ねる
+      const dl = c.createDelay(1), fb = c.createGain(); dl.delayTime.value = 0.23; fb.gain.value = 0.22
+      sh.connect(gate).connect(lp).connect(out); lp.connect(dl).connect(fb).connect(out); fb.connect(dl)
+      out.connect(this.master)
+    }
+    this.siren.gain.setTargetAtTime(g, c.currentTime, 0.25)
   }
   /** 主機の轟音 */
   engine(g: number) { if (this.ctx) this.roar.gain.setTargetAtTime(g, this.ctx.currentTime, 0.9) }

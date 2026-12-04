@@ -100,6 +100,7 @@ export function ship057() {
   s.glow(new THREE.TorusGeometry(11, 0.9, 8, 48, 4.4).rotateY(1.2).translate(312, -2, 14), 0xffd08a, 5)
   for (const z of [-5, 5]) s.beam(0, -24, z * 3, -88, 5, 0xffd9a8, 0.55)
   for (const p of [[-320, 34, 0], [328, 0, 0], [-310, 17, 98], [-310, 17, -98]] as const) s.halo([p[0], p[1], p[2]], 0xffffff, 20, 2.2, 1.9)
+  for (const z of [-1, 1]) s.headlight([331, -2, z * 8], 3, 2400, 0xf2f4ff, 0.36)
   return s.finish()
 }
 
@@ -170,6 +171,7 @@ export function ship003() {
   s.scatter(body, 0.2, 0.9, 0.62, 0.88, 900, 4, 22)
   for (let i = 0; i < 16; i++) s.antenna(60 + s.r() * 260, 206, (s.r() - 0.5) * 60, 30 + s.r() * s.r() * 130)
   for (let i = 0; i < 3; i++) s.beam(20 + i * 14, 28, 20, -60, 5, 0xffc890, 0.4)
+  for (const z of [-1, 1]) s.headlight([-456, -24, z * 46], 5, 1800, 0xf2f4ff, 0.36)
   return s.finish()
 }
 
@@ -225,6 +227,7 @@ export function shipC1() {
   ])
   s.hull(stern, { ...skin, plates: 10 }, { segU: 130 })
   s.radiators(-600, 312, 210, 34, 108, 16)
+  for (const z of [-1, 1]) s.headlight([1084, 160, z * 6], 6, 1400, 0xf2f4ff, 0.36)
   return s.finish()
 }
 
@@ -311,6 +314,7 @@ export function ship03() {
     ]),
   }, { segU: 190 })
   s.citadel(470, 344, 0, 150, 92, 84, 56) // 小型の艦橋
+  for (const z of [-1, 1]) s.headlight([993, 206, z * 150], 9, 1600, 0xf2f4ff, 0.36)
   return s.finish()
 }
 
@@ -374,6 +378,7 @@ export function shipM7() {
     [640, 196, 84, 74, 0, 214, 3], [662, 170, 72, 62, 0, 216, 3], [668, 152, 62, 53, 0, 216, 3],
   ])
   s.hull(stern, { ...skin, plates: 12 }, { segU: 120 })
+  for (const z of [-1, 1]) s.headlight([-626, 292, z * 26], 6, 1500, 0xf2f4ff, 0.36)
   return s.finish()
 }
 

@@ -161,7 +161,7 @@ o4=instanceMatrix*o4;
 #endif
 vOP=o4.xyz; }`
 
-type Tag = 'main' | 'thr' | 'leg' | 'beam'
+type Tag = 'main' | 'thr' | 'leg' | 'beam' | 'head'
 const q4 = new THREE.Matrix4()
 /** 可動部: 頂点ごとの部品番号で姿勢行列を選ぶ */
 const rigPars = (n: number) => `attribute float part; uniform mat4 uPose[${n}];`
@@ -229,11 +229,12 @@ export class Ship {
   /** 停泊時の姿勢からの移動量（ワールド座標）とその逆 */
   delta = new THREE.Matrix4(); deltaInv = new THREE.Matrix4()
   home = new THREE.Matrix4()
-  fx = { uBeam: { value: 1 }, uDrop: { value: 0 }, uThr: { value: 0 } }
+  fx = { uBeam: { value: 1 }, uDrop: { value: 0 }, uThr: { value: 0 }, uHead: { value: 0 } }
   private tag: Tag = 'main'
   private fields: Partial<Record<Tag, GlowField>> = {}
   private thrMats: { m: THREE.MeshBasicMaterial; base: THREE.Color }[] = []
   private plumes: THREE.Mesh[] = []
+  private heads: THREE.Mesh[] = []
   private rig: { g: THREE.BufferGeometry; c?: number; p?: number; tag?: Tag; white?: boolean }[] = []
   private poses: THREE.Matrix4[] = []
   private legs: LegRig[] = []
@@ -268,6 +269,13 @@ export class Ship {
     this.fx.uBeam.value = gain; this.fx.uDrop.value = drop / this.scale
     const b = this.fields.beam
     if (b) { b.gain.value = gain; b.points.position.y = -drop / this.scale }
+  }
+  /** 前照灯 0（消灯）〜 1。haze は光芒の見え方（真空では見えない） */
+  setHead(k: number, haze = 1) {
+    this.fx.uHead.value = k * haze
+    for (const o of this.heads) o.visible = k * haze > 0.005
+    const h = this.fields.head
+    if (h) h.gain.value = k
   }
   /** 停泊位置から (dx, dy, dz) 動かし、船首を pitch だけ上げる */
   pose(dx: number, dy: number, dz: number, pitch: number) {
@@ -751,6 +759,29 @@ export class Ship {
     this.glow(new THREE.CylinderGeometry(r * 0.7, r * 0.7, 1.5, 20).translate(x, y, z), c, 5)
   }
 
+  /** 船首から前方へ照らす前照灯。len は光芒の長さ（船の座標） */
+  headlight(p: V3, r: number, len: number, c: number, pw = 0.5) {
+    const g = new THREE.CylinderGeometry(r, r + len * 0.12, len, 28, 1, true)
+      .translate(0, -len / 2, 0).rotateZ(this.nose * (Math.PI / 2 - 0.03)).translate(p[0], p[1], p[2])
+    const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(pw), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), {
+      key: 'head', additive: true, uniforms: { uHead: this.fx.uHead },
+      vertPars: 'varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+      vert: 'vBU=uv; vBN=normalize(mat3(modelMatrix)*normal); vBV=normalize(cameraPosition-vWP);',
+      fragPars: 'uniform float uHead; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
+      color: 'float bf=abs(dot(normalize(vBN),normalize(vBV))); float a=clamp(vBU.y,0.,1.); diffuseColor.rgb*=uHead*(.25+.75*pow(bf,1.6))*a*a*(.9+.1*sin(a*30.-uTime*2.));',
+    })
+    const o = new THREE.Mesh(g, m)
+    o.renderOrder = 5
+    o.frustumCulled = false
+    o.visible = false
+    this.additive.push(o); this.heads.push(o)
+    this.group.add(o)
+    this.tag = 'head'
+    this.halo(p, c, r * 26, 1.6)
+    this.halo(p, 0xffffff, r * 7, 3)
+    this.tag = 'main'
+  }
+
   finish() {
     const clean = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map((g) => {
       const q = indexed(g)
@@ -850,7 +881,7 @@ export class Ship {
     // 灯りのにじみは船と一緒に動くよう船ごとに持つ
     for (const [p, c, s, pw, b, t] of this.halos) (this.fields[t] ??= new GlowField()).add(p[0], p[1], p[2], c, s * this.scale, pw, b)
     for (const f of Object.values(this.fields)) { const o = f.build(); this.additive.push(o); g.add(o) }
-    if (this.flight) this.setThrust(0, 0)
+    if (this.flight) { this.setThrust(0, 0); this.setHead(0) }
     return this
   }
   /** 太陽方向からの自己影を焼く（プリセット変更時のみ） */

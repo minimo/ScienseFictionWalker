@@ -15,7 +15,7 @@ const PATH = (() => {
   let U = 0, Y = 0, V = 0, G = 0
   for (let i = 0; i < 6000; i++) {
     const t = i * DT
-    u.push(U); y.push(Y + LIFT * sss(t, 8, 72)); g.push(G); v.push(V)
+    u.push(U); y.push(Y + LIFT * sss(t, 18, 72)); g.push(G); v.push(V)
     if (t > 90 && (G < 1e-3 || Y > 98000)) break
     V += (15 * ss(t, 58, 92) + 110 * ss(Y, 5000, 30000)) * DT * (1 - ss(Y, 75000, 98000))
     G = 0.7 * ss(t, 76, 115) * (1 - ss(Y, 50000, 104000)) + (t < 140 ? 0 : 0.0009)
@@ -37,6 +37,8 @@ export class Flight {
   thrust = 0
   /** 海面の乱れ 0〜1 */
   stir = 0
+  /** 脚を格納する前の警報 0〜1 */
+  siren = 0
   /** 眼下の地表が進んだ距離と、描画上の船の位置との差 */
   orbit = 0
   readonly dir: THREE.Vector3
@@ -76,7 +78,7 @@ export class Flight {
   /** 帰港までの残り秒数 */
   get left() { return this.phase === 'space' ? STAY - this.t + PATH.T : this.phase === 'back' ? PATH.T - this.t : 0 }
   label() {
-    if (this.phase === 'out') return this.t < 8 ? '浮上装置を起動' : this.t < 60 ? '離水　脚を格納' : this.t < 90 ? '主機点火' : '上昇中'
+    if (this.phase === 'out') return this.t < 3 ? '発進シーケンス開始' : this.t < 17 ? '警報　浮上します' : this.t < 60 ? '浮上　脚を格納' : this.t < 90 ? '主機点火' : '上昇中'
     if (this.phase === 'space') return '周回軌道'
     return this.t > PATH.T - 72 ? '着水　脚を展開' : '降下中'
   }
@@ -119,7 +121,11 @@ export class Flight {
     s.setFold(ss(k, 24, 56) )
     s.setThrust(thr, dt)
     const charge = ss(k, 0, 9)
-    s.setBeam((1 + 2.6 * charge) * (1 - ss(y, 500, 1150)), y)
+    // 発進シーケンスに入ったら船底の灯りを落とし、前照灯を点ける（着水すると元に戻す）
+    s.setBeam(1 - ss(k, 0, 2.5), y)
+    s.setHead(ss(k, 0.5, 4), 1 - ss(y, 40000, 90000))
+    // 浮上と脚の格納の前に警報を鳴らし、浮き始める前に止める
+    this.siren = this.phase === 'out' ? ss(k, 1.5, 3) * (1 - ss(k, 15, 17)) : 0
     this.thrust = this.phase === 'dock' ? 0 : Math.max(thr, charge * 0.3 * (1 - ss(y, 900, 2000)))
     this.stir = charge * (1 - ss(y, 250, 1050))
     this.fxU.uStir.value = this.stir

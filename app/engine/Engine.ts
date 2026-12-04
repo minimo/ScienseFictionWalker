@@ -606,13 +606,19 @@ export class Engine {
           this.fast = 0
         }
         const ears = this.cam.position
-        let roar = 0
+        let roar = 0, siren = 0
         for (const f of this.fleet.flights) {
           const q = ears.distanceTo(f.ship.group.position) / (f.ship.radius * f.ship.scale)
           // 真空では外の音は届かない。甲板に伝わる振動だけ残す
           roar = Math.max(roar, f.thrust * 2.6 / (1 + q * q * 0.5) * (this.ship === f.ship ? Math.max(0.25, Math.exp(-ears.y / 25000)) : Math.exp(-ears.y / 25000)))
         }
         this.audio.engine(roar)
+        // 警報は港じゅうに届く大音量。距離で緩やかに弱める
+        for (const f of this.fleet.flights) if (f.siren > 0) {
+          const d = ears.distanceTo(f.ship.group.position) / (f.ship.radius * f.ship.scale)
+          siren = Math.max(siren, f.siren * 0.9 / (1 + d * 0.35) * (this.ship === f.ship ? 1 : Math.exp(-Math.max(0, ears.y) / 20000)))
+        }
+        this.audio.alarm(siren)
         const x = ears.x, z = ears.z, hd = Math.hypot(x - PIER.x, z - PIER.padZ)
         this.audio.set(this.inTram ? 0.15 : 1.5 * Math.exp(-Math.max(0, coast(x, z)) / 90 - Math.max(0, ears.y - 8) / 160), 0.12 + 0.55 * Math.exp(-hd / 260), this.inTram ? 2.2 : 0)
         this.noteT = Math.max(0, this.noteT - 1)

@@ -519,9 +519,11 @@ function rounded(p: V2[], r: number): V2[] {
   o.push(p[p.length - 1]!)
   return o
 }
+/** 同じ経路を N 機が周期の 1/N ずつずらして回る。着陸と離陸が交互に、約 2 分半おきに起こる */
 class Traffic {
   private legs: Leg[] = []
   private cycle = 0
+  private readonly N = 3
   private gearOn: THREE.InstancedMesh; private gearOff: THREE.InstancedMesh
   readonly glow = new GlowField()
   private m = new THREE.Matrix4(); private q = new THREE.Matrix4(); private v = new THREE.Vector3()
@@ -549,10 +551,13 @@ class Traffic {
     leg([F(905, 0), F(-170, 0)], 0.5, 76, { pitch: (d, L) => 0.13 * Math.max(0, Math.min(1, (d - (L - 160)) / 120)), lit: () => true })
     leg([F(-170, 0), F(-9000, 0)], 76, 105, { alt: d => 0.13 * (d - 150 * (1 - Math.exp(-d / 150))), pitch: () => 0.13, gear: false, lit: d => d < 2000 })
     this.legs[this.legs.length - 1]!.gear = undefined
-    this.cycle = this.legs.reduce((a, l) => a + l.T, 0) + 40
+    // 接地（1 区間目の終わり）から離陸（滑走の終わり）までを周期の半分にすると、
+    // 3 機ずらしたとき 着陸 → 離陸 → 着陸 … がちょうど等間隔になる（のりばや誘導路でも重ならない）
+    const at = (n: number) => this.legs.slice(0, n).reduce((a, l) => a + l.T, 0)
+    this.cycle = Math.max(2 * (at(this.legs.length - 1) - at(1)), at(this.legs.length) + 40)
     const mk = (g: THREE.BufferGeometry) => {
-      const im = instanced(g, mat, [new THREE.Matrix4()], true)
-      im.setColorAt(0, new THREE.Color(0, 0, 0))
+      const im = instanced(g, mat, Array.from({ length: this.N }, () => new THREE.Matrix4()), true)
+      for (let n = 0; n < this.N; n++) im.setColorAt(n, new THREE.Color(n / 2, 0, 0))
       im.frustumCulled = false
       im.receiveShadow = true
       root.add(im)
@@ -560,17 +565,25 @@ class Traffic {
     }
     this.gearOn = mk(planeGeometry(true)); this.gearOff = mk(planeGeometry(true, false))
     const add = (c: number, s: number, p: number, b: number) => this.glow.add(0, -9000, 0, c, s, p, b)
-    add(0xff2010, 1.4, 1.1, -1); add(0x20ff60, 1.4, 1.1, -1); add(0xffffff, 1.2, 0.9, -1); add(0xff2010, 2, 1.8, 2.4)
-    add(0xffffff, 3.5, 3, 4); add(0xffffff, 3.5, 3, 4); add(0xfff6e8, 6, 3, 0); add(0xfff6e8, 6, 3, 0)
+    for (let n = 0; n < this.N; n++) {
+      add(0xff2010, 1.4, 1.1, -1); add(0x20ff60, 1.4, 1.1, -1); add(0xffffff, 1.2, 0.9, -1); add(0xff2010, 2, 1.8, 2.4)
+      add(0xffffff, 3.5, 3, 4); add(0xffffff, 3.5, 3, 4); add(0xfff6e8, 6, 3, 0); add(0xfff6e8, 6, 3, 0)
+    }
     root.add(this.glow.build(true))
   }
+  private zero = new THREE.Matrix4().makeScale(0, 0, 0)
   update(time: number) {
-    let t = time % this.cycle, i = 0
-    while (i < this.legs.length && t > this.legs[i]!.T) { t -= this.legs[i]!.T; i++ }
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
-    const hide = i >= this.legs.length
-    this.gearOn.visible = this.gearOff.visible = false
-    if (hide) { for (let k = 0; k < this.lights.length; k++) gp.setXYZ(k, 0, -9000, 0); gp.needsUpdate = true; return }
+    for (let n = 0; n < this.N; n++) this.place(n, time + (n * this.cycle) / this.N, gp)
+    this.gearOn.instanceMatrix.needsUpdate = this.gearOff.instanceMatrix.needsUpdate = true
+    gp.needsUpdate = true
+  }
+  private place(n: number, time: number, gp: THREE.BufferAttribute) {
+    let t = ((time % this.cycle) + this.cycle) % this.cycle, i = 0
+    while (i < this.legs.length && t > this.legs[i]!.T) { t -= this.legs[i]!.T; i++ }
+    const L0 = n * this.lights.length
+    this.gearOn.setMatrixAt(n, this.zero); this.gearOff.setMatrixAt(n, this.zero)
+    if (i >= this.legs.length) { for (let k = 0; k < this.lights.length; k++) gp.setXYZ(L0 + k, 0, -9000, 0); return }
     const g = this.legs[i]!, a = g.hold !== undefined ? 0 : (g.v1 - g.v0) / g.T, d = g.hold !== undefined ? 0 : Math.min(g.L, g.v0 * t + 0.5 * a * t * t)
     let k = 1
     while (k < g.cum.length - 1 && g.cum[k]! < d) k++
@@ -583,15 +596,13 @@ class Traffic {
     const w = wp(x, y, z)
     this.m.makeRotationY(yaw + TH).multiply(this.q.makeRotationX(-pitch)).setPosition(w)
     const gear = g.gear ?? (d < 450)
-    const im = gear ? this.gearOn : this.gearOff
-    im.setMatrixAt(0, this.m); im.instanceMatrix.needsUpdate = true; im.visible = true
+    ;(gear ? this.gearOn : this.gearOff).setMatrixAt(n, this.m)
     const lit = g.lit?.(d, g.L) ?? false
-    this.lights.forEach(([lx, ly, lz], n) => {
-      if (n >= 6 && !lit) { gp.setXYZ(n, 0, -9000, 0); return }
+    this.lights.forEach(([lx, ly, lz], k) => {
+      if (k >= 6 && !lit) { gp.setXYZ(L0 + k, 0, -9000, 0); return }
       this.v.set(lx, ly, lz).applyMatrix4(this.m)
-      gp.setXYZ(n, this.v.x, this.v.y, this.v.z)
+      gp.setXYZ(L0 + k, this.v.x, this.v.y, this.v.z)
     })
-    gp.needsUpdate = true
   }
 }
 

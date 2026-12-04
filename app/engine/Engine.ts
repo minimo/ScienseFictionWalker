@@ -735,7 +735,7 @@ export class Engine {
     U.uTime.value = this.time
     this.tram.update(dt)
     this.tenders.update(dt)
-    this.life.update(this.time, dt)
+    this.life.update(this.time, dt, this.cam)
     this.airport.update(this.time)
     this.crossing.update(this.time)
     const E = this.escort, before = E && E.deltaInv.clone()

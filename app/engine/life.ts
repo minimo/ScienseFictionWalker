@@ -5,6 +5,7 @@ import { holdCars } from './crossing'
 import { CARS, carMaterial, makeCar } from './cars'
 import { cullers } from './lod'
 import { Crowd } from './people'
+import { Humans, type Person } from './humans'
 import { Mover, parkingSpots } from './roads'
 import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
@@ -17,6 +18,9 @@ export class Life {
   private folk: { m: Mover; s: number }[] = []
   private street: Mover[] = []
   private walk!: Crowd
+  /** 近くに来た人を本物の人物に差し替える */
+  humans = new Humans()
+  private bodies: Person[] = []
   /** 走る車ごとの車種と、その車種の中での番号 */
   private kinds: { t: number; i: number }[] = []
   private cc: ReturnType<typeof cullers.add>[][] = []
@@ -37,16 +41,20 @@ export class Life {
     for (let i = 0; i < 26; i++) { const o = (r() - 0.5) * 2.4; this.folk.push({ m: new Mover(r, 'walk', 0.6 + r() * 0.5, s => (s.type > 5 ? o : s.hw + 0.8), { x: -95, z: 245, r: 70 }), s: 0.93 + r() * 0.13 }) }
     const nw = this.walkers.length + this.folk.length
     this.walk = new Crowd('walk', Array.from({ length: nw }, () => new THREE.Matrix4()), { moving: true })
-    this.group.add(this.walk.group)
+    this.group.add(this.walk.group, this.humans.group)
+    for (let i = 0; i < nw; i++) {
+      const s = i < this.walkers.length ? this.walkers[i]!.s : this.folk[i - this.walkers.length]!.s
+      this.bodies.push({ p: new THREE.Vector3(), a: 0, s, pose: 'walk', seed: (i * 0.6180339) % 1, hide: on => this.walk.hide(i, on) })
+    }
     // 見物人
-    const stand: THREE.Matrix4[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
+    const stand: THREE.Matrix4[] = [], standAt: { x: number; y: number; z: number; a: number; s: number }[] = [], photoAt: (typeof standAt[0] & { g: number })[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
     const put = (x: number, z: number, a: number, ph: boolean) => {
       if (blocked(x, z, 0.4)) return
-      const m = M4(x, walkHeight(x, z), z, 1, 0.93 + r() * 0.13, 1, a)
+      const s = 0.93 + r() * 0.13, m = M4(x, walkHeight(x, z), z, 1, s, 1, a)
       if (ph) {
-        photo.push(m); phones.push(m)
-        this.glow.add(x + Math.sin(a) * 0.38, walkHeight(x, z) + 1.62, z + Math.cos(a) * 0.38, 0xcfe4ff, 0.9, 0.5)
-      } else stand.push(m)
+        const g = this.glow.add(x + Math.sin(a) * 0.38, walkHeight(x, z) + 1.62, z + Math.cos(a) * 0.38, 0xcfe4ff, 0.9, 0.5)
+        photo.push(m); phones.push(m); photoAt.push({ x, y: walkHeight(x, z), z, a, s, g })
+      } else { stand.push(m); standAt.push({ x, y: walkHeight(x, z), z, a, s }) }
     }
     // 岬の展望地: 視点の少し前に人影
     for (const [dx, dz, ph] of [[2.1, -10, 1], [1.0, -10.6, 0], [-6, -16, 0], [-6.8, -16.2, 1], [9, -14, 0], [13, -11, 1], [-13, -8, 0], [-14, -8.4, 0], [6, -22, 1]] as const) put(view.x + dx, view.z + dz, Math.PI + (r() - 0.5) * 0.4, !!ph)
@@ -55,9 +63,25 @@ export class Life {
     for (let i = 0; i < 34; i++) { const x = -400 + r() * 850; put(x, shore(x) - 12 - r() * 30, Math.PI + (r() - 0.5) * 2, r() < 0.2) }
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
     for (const q of CROWD) put(q.x, q.z, q.a, false)
-    this.group.add(new Crowd('stand', stand).group, new Crowd('photo', photo).group)
-    this.group.add(instanced(new THREE.BoxGeometry(0.168, 0.093, 0.01).translate(0, 1.635, 0.396), simpleMat(0x101114, 0.4), phones)) // スマホの背面
-    this.group.add(instanced(new THREE.BoxGeometry(0.16, 0.085, 0.004).translate(0, 1.635, 0.39), glowMat(0xcfe4ff, 2.2), phones))
+    const still = new Crowd('stand', stand), shoot = new Crowd('photo', photo)
+    this.group.add(still.group, shoot.group)
+    standAt.forEach((o, k) => this.bodies.push({ p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'stand', seed: (k * 0.7548777) % 1, hide: on => still.hide(k, on, stand[k]) }))
+    const ph = [
+      instanced(new THREE.BoxGeometry(0.168, 0.093, 0.01).translate(0, 1.635, 0.396), simpleMat(0x101114, 0.4), phones), // スマホの背面
+      instanced(new THREE.BoxGeometry(0.16, 0.085, 0.004).translate(0, 1.635, 0.39), glowMat(0xcfe4ff, 2.2), phones),
+    ]
+    this.group.add(...ph)
+    // 本物の人物に差し替えた人は自分の手にスマホを持つので、宙に浮いたスマホと画面の光を隠す
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0)
+    photoAt.forEach((o, k) => this.bodies.push({
+      p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'photo', seed: (k * 0.5698403 + 0.31) % 1,
+      hide: on => {
+        shoot.hide(k, on, photo[k])
+        for (const im of ph) { im.setMatrixAt(k, on ? zero : photo[k]!); im.instanceMatrix.needsUpdate = true }
+        const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
+        gp.setY(o.g, on ? -1e5 : o.y + 1.62); gp.needsUpdate = true
+      },
+    }))
 
     // 車
     const n0 = 120, n = n0 + this.street.length
@@ -105,27 +129,30 @@ export class Life {
     })
   }
 
-  update(t: number, dt: number) {
+  update(t: number, dt: number, cam?: THREE.Camera) {
     const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3()
     this.walkers.forEach((w, i) => {
       w.x += w.v * dt
       if (w.pier) {
         if (w.x < PIER.z1 - 15 || w.x > -64) { w.v *= -1; w.x = Math.min(-64, Math.max(PIER.z1 - 15, w.x)) }
         p.set(PIER.x + w.off, 4, w.x)
-        q.setFromAxisAngle(up, w.v > 0 ? 0 : Math.PI)
+        this.bodies[i]!.a = w.v > 0 ? 0 : Math.PI
       } else {
         if (w.x < -520 || w.x > 860) { w.v *= -1; w.x = Math.min(860, Math.max(-520, w.x)) }
         const z = shore(w.x) + w.off
         p.set(w.x, walkHeight(w.x, z), z)
-        q.setFromAxisAngle(up, (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x)))
+        this.bodies[i]!.a = (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x))
       }
-      this.walk.set(i, m.compose(p, q, sc.set(w.s, w.s, w.s)))
+      this.bodies[i]!.p.copy(p)
+      this.walk.set(i, m.compose(p, q.setFromAxisAngle(up, this.bodies[i]!.a), sc.set(w.s, w.s, w.s)))
     })
 
     this.folk.forEach(({ m: w, s }, i) => {
       w.step(dt)
       this.walk.set(this.walkers.length + i, m.compose(p.set(w.x, walkHeight(w.x, w.z), w.z), q.setFromAxisAngle(up, w.a), sc.set(s, s, s)))
+      const b = this.bodies[this.walkers.length + i]!; b.p.copy(p); b.a = w.a
     })
+    if (cam) this.humans.update(dt, cam, this.bodies)
 
     const D = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute

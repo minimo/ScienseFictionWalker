@@ -213,5 +213,17 @@ export class Crowd {
       id.forEach((i, k) => { this.to[i] = c.map(c => ({ c, i: k })) })
     })
   }
-  set(i: number, m: THREE.Matrix4) { for (const t of this.to[i]!) m.toArray(t.c.src, t.i * 16) }
+  private hidden = new Set<number>()
+  set(i: number, m: THREE.Matrix4) {
+    for (const t of this.to[i]!) { m.toArray(t.c.src, t.i * 16); if (this.hidden.has(i)) t.c.src.fill(0, t.i * 16, t.i * 16 + 11) }
+  }
+  /** i 番目の人を隠す（近くでは humans.ts の人物に差し替える）。位置は残して形だけ潰す */
+  hide(i: number, on: boolean, m?: THREE.Matrix4) {
+    if (on === this.hidden.has(i)) return
+    if (on) this.hidden.add(i); else this.hidden.delete(i)
+    for (const t of this.to[i]!) {
+      if (on) t.c.src.fill(0, t.i * 16, t.i * 16 + 11); else m?.toArray(t.c.src, t.i * 16)
+      t.c.touch()
+    }
+  }
 }

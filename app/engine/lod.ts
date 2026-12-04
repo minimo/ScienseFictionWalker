@@ -22,6 +22,8 @@ class Culler {
     im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     if (!dynamic) { im.computeBoundingSphere(); this.ball = im.boundingSphere!.clone() }
   }
+  /** 元の行列を書き換えたあと、動かない群れも次の更新で選び直させる */
+  touch() { this.last.x = 1e9 }
   update(p: THREE.Vector3, fx: number, fz: number, yaw: number, pitch: number, fov: number, cosLim: number, sx: number, sz: number) {
     if (!this.dynamic) {
       const l = this.last

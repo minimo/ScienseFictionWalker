@@ -241,6 +241,7 @@ export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, num
 export const TAGS: Record<number, [string, string, string]> = {
   57: ['LN-057 ハルシオン', 'LN-057 HALCYON', 'LN-057 翠鸟号'],
   3: ['LN-003 グランドアーク', 'LN-003 GRAND ARC', 'LN-003 大弧号'],
+  11: ['C1 アンヴィル', 'C1 ANVIL', 'C1 铁砧号'],
 }
 
 /** 段階ごとの船内案内（日本語・英語・中国語の順に流す） */

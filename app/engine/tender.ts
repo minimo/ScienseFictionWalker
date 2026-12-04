@@ -16,13 +16,25 @@ const VMAX = 330, ACC = 15, DWELL = 35
 /** 呼んだ艇が着くまでの秒数 */
 const CALL = 20
 
-/** 発着場で艇が降りる場所（艇ごとに 1 か所。客室の床の高さ） */
-const SPOTS = [new THREE.Vector3(190, STREET_Y + LEG, -345), new THREE.Vector3(205, STREET_Y + LEG, -398)]
-/** 発着場の上空からの往路（LN-057 の船底より下を南へ抜けてから昇る）と、復路 */
-const OUT = [[330, 95, -540], [700, 350, -1300], [2500, 900, -3500]] as const
-const BACK = [[3300, 800, -3000], [900, 300, -1000], [380, 120, -650]] as const
-/** 格納庫を南へ抜けたあと、船首の前を回って北へ戻る点（船の座標） */
-const AROUND = [[-351, 216, 311], [-618, 216, 0], [-351, 210, -311]] as const
+type P3 = readonly [number, number, number]
+/**
+ * 航路（格納庫を持つ連絡船ごと）: spots は発着場で艇が降りる場所（艇ごとに 1 か所、地面の x, z）、
+ * out は発着場の上空から船の近くまでの往路、back は船の近くから発着場の上空までの復路（世界座標）。
+ * どちらも LN-057 の船底より下を南へ抜けてから昇る。side は案内板を 2 か所を結ぶ線のどちら側に立てるか
+ */
+const ROUTES: Record<string, { spots: [number, number][]; out: P3[]; back: P3[]; side: number }> = {
+  'LN-003 グランドアーク': {
+    spots: [[190, -345], [205, -398]], side: -1,
+    out: [[330, 95, -540], [700, 350, -1300], [2500, 900, -3500]],
+    back: [[3300, 800, -3000], [900, 300, -1000], [380, 120, -650]],
+  },
+  // C1 へは LN-003 の上を越えて行く
+  'C1 アンヴィル': {
+    spots: [[122, -372], [150, -418]], side: 1,
+    out: [[250, 110, -560], [1400, 1300, -2800], [3600, 2350, -6200]],
+    back: [[3900, 2350, -6000], [1600, 1250, -2600], [430, 140, -640]],
+  },
+}
 
 /**
  * 胴の外板の区分（艇の座標、シェーダーで画素ごとに判定）: 0 外板・1 窓・2 乗降扉（左舷の後ろ）。
@@ -191,20 +203,25 @@ export class Tender {
   t = 0
   private yaw: number
   private bank = 0
-  constructor(public spot: THREE.Vector3, public ship: Ship) {
-    const H = ship.hangar!, S = ship.scale, y = H.stop.y + LEG / S
-    const L = (x: number, yy: number, z: number) => new THREE.Vector3(x, yy, z).applyMatrix4(ship.home)
-    const hp = (dz: number, dy = 0) => L(H.stop.x, y + dy, H.stop.z + dz)
-    const stop = hp(0), up = spot.clone().setY(spot.y + 40)
-    // 発着場と格納庫の近くでは速さを落とす
-    const cap = (p: THREE.Vector3) => Math.min(ramp(p.distanceTo(spot), 40, 900, 11), ramp(p.distanceTo(stop), 600, 2400, 34))
+  constructor(public spot: THREE.Vector3, public ship: Ship, out: P3[], back: P3[]) {
+    const H = ship.hangar!, lift = LEG / ship.scale
+    // 格納庫の経路は甲板の高さで指してあるので、客室の床の高さへ上げる
+    const L = (v: THREE.Vector3) => v.clone().setY(v.y + lift).applyMatrix4(ship.home), W = (a: P3) => new THREE.Vector3(...a)
+    const stop = L(H.stop), up = spot.clone().setY(spot.y + 40)
+    // 発着場と格納庫の近くでは速さを落とす（中で向きを変える格納庫では、さらに落とす）
+    const cap = (p: THREE.Vector3) => {
+      const d = p.distanceTo(stop)
+      return Math.min(ramp(p.distanceTo(spot), 40, 900, 11), ramp(d, 600, 2400, 34), H.slow ? ramp(d, 25, 260, 7) : VMAX)
+    }
     this.legs = [
-      new Leg([spot, up, ...OUT.map(a => new THREE.Vector3(...a)), hp(-330, 12.5), hp(-200, 7.5), hp(-140), hp(-95), hp(-40), stop], cap),
-      new Leg([stop, hp(40), hp(95), hp(140), hp(200, 7.5), hp(330, 12.5), ...AROUND.map(([a, b, c]) => L(a, b, c)), ...BACK.map(a => new THREE.Vector3(...a)), up, spot], cap),
+      new Leg([spot, up, ...out.map(W), ...H.inn.map(L), stop], cap),
+      new Leg([stop, ...H.out.map(L), ...back.map(W), up, spot], cap),
     ]
     this.cycle = this.legs.reduce((k, l) => k + DWELL + l.T, 0)
-    this.yaw = Math.atan2(-(OUT[0][2] - spot.z), OUT[0][0] - spot.x)
+    this.yaw = Math.atan2(-(out[0]![2] - spot.z), out[0]![0] - spot.x)
   }
+  /** 停泊地の名前（0 発着場 / 1 格納庫） */
+  stopName(i: number) { return i ? this.ship.hangar!.name : '連絡船発着場' }
   /** 今どこにいるか: 停泊中ならその場所 at（0 発着場 / 1 格納庫）と出発までの wait、飛んでいれば区間 leg と経過 run、到着までの eta */
   state() {
     let t = ((this.t % this.cycle) + this.cycle) % this.cycle
@@ -274,16 +291,19 @@ export class Tender {
   outside() { return DOOR_OUT.clone().applyMatrix4(this.group.matrixWorld) }
 }
 
-/** 連絡艇の運航（2 隻）。発着場と、格納庫を持つ連絡船（いまは LN-003）を往復する */
-export class Tenders {
-  group = new THREE.Group()
+/** のりばの前に立っているときの案内: stop 0 は発着場・1 は格納庫、boat はそこに停泊中の艇、eta は次の艇が着くまでの秒数、call で呼ぶ */
+export interface Berth { route: Route; stop: number; boat?: Tender; eta: number; call: () => number }
+
+/** 1 航路の運航（2 隻）。発着場と、格納庫を持つ連絡船 1 隻を往復する */
+export class Route {
   boats: Tender[] = []
-  ship: Ship
   private door = 0
-  constructor(private fleet: Fleet) {
-    this.ship = fleet.ships.find(s => s.hangar)!
-    SPOTS.forEach((p, i) => { const b = new Tender(p, this.ship); b.t = (b.cycle * i) / 2 + 10; b.place(0); this.boats.push(b); this.group.add(b.group) })
-    this.group.add(padSign(this.ship.name))
+  constructor(private fleet: Fleet, public ship: Ship, def: (typeof ROUTES)[string], group: THREE.Group) {
+    def.spots.forEach(([x, z], i) => {
+      const b = new Tender(new THREE.Vector3(x, STREET_Y + LEG, z), ship, def.out, def.back)
+      b.t = (b.cycle * i) / 2 + 10; b.place(0); this.boats.push(b); group.add(b.group)
+    })
+    group.add(padSign(this.boats.map(b => b.spot), ship.name, def.side))
   }
   /** 船が停泊していて乗り入れられるか */
   ready() { const s = this.ship, f = this.fleet.flights.find(f => f.ship === s); return !s.away && (f?.phase ?? 'dock') === 'dock' }
@@ -309,30 +329,45 @@ export class Tenders {
     return CALL
   }
   /** 停泊地の名前 */
-  stopName(i: number) { return i ? this.ship.hangar!.name : '連絡船発着場' }
-  /**
-   * 立っている場所の前ののりば。発着場（ship = null、pos は世界座標）か、格納庫の甲板（ship は乗っている船、pos は停泊時の船の座標）。
-   * boat はそこに停泊中の艇、eta は次の艇が着くまでの秒数
-   */
-  near(pos: THREE.Vector3, ship: Ship | null) {
+  stopName(i: number) { return this.boats[0]!.stopName(i) }
+  near(pos: THREE.Vector3, ship: Ship | null): Berth | null {
     if (!ship) {
       if (pos.y < 3 || pos.y > 5) return null
       const b = this.boats.find(b => Math.hypot(pos.x - b.spot.x, pos.z - b.spot.z) < 16)
-      return b ? { stop: 0, boat: b.state().at === 0 ? b : undefined, eta: b.eta(0), call: () => this.call(0, b) } : null
+      return b ? { route: this, stop: 0, boat: b.state().at === 0 ? b : undefined, eta: b.eta(0), call: () => this.call(0, b) } : null
     }
     if (ship !== this.ship) return null
     const st = this.ship.hangar!.stop.clone().applyMatrix4(ship.home)
     if (pos.distanceTo(st) > 45) return null
-    return { stop: 1, boat: this.boats.find(b => b.state().at === 1), eta: Math.min(...this.boats.map(b => b.eta(1))), call: () => this.call(1) }
+    return { route: this, stop: 1, boat: this.boats.find(b => b.state().at === 1), eta: Math.min(...this.boats.map(b => b.eta(1))), call: () => this.call(1) }
+  }
+}
+
+/** 連絡艇の運航。格納庫を持つ連絡船（LN-003・C1）ごとに航路を持つ */
+export class Tenders {
+  group = new THREE.Group()
+  routes: Route[]
+  constructor(fleet: Fleet) {
+    this.routes = fleet.ships.filter(s => s.hangar && ROUTES[s.name]).map(s => new Route(fleet, s, ROUTES[s.name]!, this.group))
+  }
+  update(dt: number) { for (const r of this.routes) r.update(dt) }
+  /** 艇の航路 */
+  of(b: Tender) { return this.routes.find(r => r.boats.includes(b))! }
+  /**
+   * 立っている場所の前ののりば。発着場（ship = null、pos は世界座標）か、格納庫の甲板（ship は乗っている船、pos は停泊時の船の座標）
+   */
+  near(pos: THREE.Vector3, ship: Ship | null) {
+    for (const r of this.routes) { const n = r.near(pos, ship); if (n) return n }
+    return null
   }
 }
 
 /** 発着場の、艇の降りる場所の脇に立てる案内板と、降りる場所の印 */
-function padSign(to: string) {
+function padSign(spots: THREE.Vector3[], to: string, side: number) {
   const g = new THREE.Group(), posts: THREE.Matrix4[] = []
-  const a = SPOTS[0]!, b = SPOTS[1]!, ry = Math.atan2(b.x - a.x, b.z - a.z)
+  const a = spots[0]!, b = spots[1]!, ry = Math.atan2(b.x - a.x, b.z - a.z)
   const n = [Math.cos(ry), -Math.sin(ry)] as const // 板の面の向き（2 か所を結ぶ線に直角）
-  const x = (a.x + b.x) / 2 - n[0] * 16, z = (a.z + b.z) / 2 - n[1] * 16
+  const x = (a.x + b.x) / 2 + side * n[0] * 16, z = (a.z + b.z) / 2 + side * n[1] * 16
   const m = patch(new THREE.MeshBasicMaterial({ map: textTexture(`連絡艇のりば　${to} 行き`, 1536, 180, '#14171c', '#ffd9a8', 92), color: new THREE.Color(1.4, 1.4, 1.4) }), { key: 'sign' })
   for (const f of [1, -1]) {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.2), m)
@@ -343,7 +378,7 @@ function padSign(to: string) {
   const ax = [Math.sin(ry), Math.cos(ry)] as const
   for (const k of [-1, 1]) posts.push(M4(x + ax[0] * k * 5.3, STREET_Y + 2.1, z + ax[1] * k * 5.3, 0.25, 4.2, 0.25, ry))
   posts.push(M4(x, STREET_Y + 3.6, z, 0.1, 1.4, 10.8, ry))
-  for (const p of SPOTS) {
+  for (const p of spots) {
     const ring = new THREE.Mesh(new THREE.RingGeometry(10.6, 11, 48).rotateX(-Math.PI / 2), glowMat(0x8cc8ff, 2.2))
     ring.position.set(p.x, STREET_Y + 0.03, p.z)
     g.add(ring)

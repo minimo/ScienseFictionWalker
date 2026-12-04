@@ -323,13 +323,14 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
     c: room.c, spawn: new THREE.Vector3(-4, 0.05, 0), ticker, name: 'グランドギャラリー',
     has: q => (Math.abs(q.x) < 186 && Math.abs(q.z) < 33 && q.y > -53 && q.y < 43) || (q.x > HX0 - 6 && q.x < -150 && Math.abs(q.z) < HZ + 6 && q.y > -34 && q.y < HY + 6),
   })
-  // 連絡艇が着く場所（船の座標）と、扉の開閉
-  const S = s.scale, c0 = new THREE.Vector3(...room.c)
+  // 連絡艇が着く場所（船の座標）と経路、扉の開閉。艇は北（-Z）の扉から入って甲板に止まり、南の扉から出て船首の前を回って北へ戻る
+  const S = s.scale, c0 = new THREE.Vector3(...room.c), stop = new THREE.Vector3(hc, fy, 7.6).divideScalar(S).add(c0), reach = (HZ + 2) / S
+  const hp = (dz: number, dy = 0) => stop.clone().add(new THREE.Vector3(0, dy, dz))
   s.hangar = {
-    name: `${s.name} 格納庫`,
-    stop: new THREE.Vector3(hc, fy, 7.6).divideScalar(S).add(c0),
-    ends: (HZ + 2) / S,
-    door: new THREE.Vector3(HX1 - 2, fy, BW).divideScalar(S).add(c0),
+    name: `${s.name} 格納庫`, stop,
+    inn: [hp(-330, 12.5), hp(-200, 7.5), hp(-140), hp(-95), hp(-40)],
+    out: [hp(40), hp(95), hp(140), hp(200, 7.5), hp(330, 12.5), ...([[-351, 216, 311], [-618, 216, 0], [-351, 210, -311]] as const).map(a => new THREE.Vector3(...a))],
+    inside: q => Math.abs(q.z - stop.z) < reach && Math.abs(q.x - stop.x) < 8 && Math.abs(q.y - stop.y) < 10,
     open: (k) => { for (const { o, sg } of leaves) o.position.x = (sg * k * ((HX1 - HX0) / 2 + 1)) / S },
   }
 }

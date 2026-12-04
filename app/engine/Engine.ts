@@ -11,6 +11,7 @@ import { makeCityHall } from './cityhall'
 import { makeCrossing, type Crossing } from './crossing'
 import { inArcade, makeMarket } from './market'
 import { makeBusTerminal, makeTerminal } from './landmarks'
+import { AIRPORT_VIEW, makeAirport } from './airport'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
 import { CABIN, DOOR_IN, Tenders, type Tender } from './tender'
@@ -39,6 +40,7 @@ export const VIEWS: View[] = [
   { name: '川平湾', sub: '島の北西の入り江', x: 1500, z: 13558, yaw: 2.05, pitch: -0.05, fov: 60, preset: 'noon' },
   { name: '平久保崎', sub: '島の最北端', x: -16052, z: 30080, yaw: 3.0, pitch: 0.02, fov: 60, preset: 'noon' },
   { name: '石垣島上空', sub: '島の全景', x: -2500, z: -7000, yaw: 2.98, pitch: -0.82, fov: 66, preset: 'noon', alt: 19000 },
+  { name: '石垣空港', sub: '駐機場と滑走路', x: AIRPORT_VIEW.x, z: AIRPORT_VIEW.z, yaw: AIRPORT_VIEW.yaw, pitch: 0.06, fov: 60, preset: 'golden' },
   { name: '730交差点', sub: '730記念碑', x: -41.6, z: 91.6, yaw: 4.15, pitch: -0.02, fov: 58, preset: 'noon', extra: true },
   { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
   { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
@@ -174,8 +176,8 @@ export class Engine {
     this.water = makeWater()
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
-    const details = makeDetails(list, lamps)
-    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    const details = makeDetails(list, lamps), airport = makeAirport(glow)
+    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -185,7 +187,7 @@ export class Engine {
     this.tram = new Tram()
     this.tenders = new Tenders(this.fleet)
     s.add(this.life.group, this.tram.group, this.tenders.group, glow.build())
-    this.refl.hidden.push(this.water, grass, houses, details, ...this.fleet.small())
+    this.refl.hidden.push(this.water, grass, houses, details, airport, ...this.fleet.small())
 
     const sh = this.sun.shadow
     this.sun.castShadow = true
@@ -429,8 +431,7 @@ export class Engine {
   private inHangar() {
     const s = this.ship, H = s?.hangar
     if (!s || !H) return false
-    const q = this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert())
-    return Math.abs(q.z - H.stop.z) < H.ends && Math.abs(q.x - H.stop.x) < 8 && Math.abs(q.y - H.stop.y) < 10
+    return H.inside(this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert()))
   }
   private docked(s: Ship) { return !s.away && (this.flightOf(s)?.phase ?? 'dock') === 'dock' }
   /** 立っている場所に降りている、停泊中の船の光柱 */
@@ -535,11 +536,11 @@ export class Engine {
     if (this.inTram) return 'E：降りる'
     if (this.nearTram()) return 'E：トラムに乗る'
     if (this.boat) {
-      const st = this.boat.state(), T = this.tenders
-      return st.at >= 0 ? `E：降りる（${T.stopName(st.at)}）　出発まで ${Math.ceil(st.wait)} 秒` : `${T.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
+      const b = this.boat, st = b.state()
+      return st.at >= 0 ? `E：降りる（${b.stopName(st.at)}）　出発まで ${Math.ceil(st.wait)} 秒` : `${b.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
     }
-    const bn = this.berth()
-    if (bn) return bn.boat ? `E：連絡艇に乗る（${this.tenders.stopName(1 - bn.stop)} 行き）` : !this.tenders.ready() ? `${this.tenders.ship.name} の出航中は連絡艇は運休です` : bn.eta > 25 ? 'E：連絡艇を呼ぶ' : `連絡艇はあと ${Math.ceil(bn.eta)} 秒で着きます`
+    const bn = this.berth(), R = bn?.route
+    if (bn && R) return bn.boat ? `E：連絡艇に乗る（${R.stopName(1 - bn.stop)} 行き）` : !R.ready() ? `${R.ship.name} の出航中は連絡艇は運休です` : bn.eta > 25 ? `E：連絡艇を呼ぶ（${R.stopName(1 - bn.stop)} 行き）` : `${R.stopName(1 - bn.stop)} 行きの連絡艇はあと ${Math.ceil(bn.eta)} 秒で着きます`
     const g = this.gate()
     if (g) return `E：${g.ship.name} に乗船する`
     return this.exit() ? 'E：下船する（光柱で発着場へ降ります）' : ''
@@ -553,35 +554,34 @@ export class Engine {
   private boatYaw(b: Tender) { const f = new THREE.Vector3(1, 0, 0).applyQuaternion(b.group.quaternion); return Math.atan2(-f.z, f.x) }
   /** E: 連絡艇の乗り降り。停泊中だけ */
   private useBoat() {
-    const T = this.tenders
     if (this.boat) {
       const b = this.boat, st = b.state()
-      if (st.at < 0) { this.say(`${T.stopName(1 - st.leg)} に着くまでお待ちください`); return }
+      if (st.at < 0) { this.say(`${b.stopName(1 - st.leg)} に着くまでお待ちください`); return }
       this.tYaw = this.yaw += this.boatYaw(b)
       const out = b.outside()
       if (st.at === 1) {
         // 格納庫の甲板へ。立ち位置は停泊時の船の座標で持つ
-        this.ship = T.ship; this.escort = null
-        if (T.ship.away) out.applyMatrix4(T.ship.deltaInv)
+        this.ship = b.ship; this.escort = null
+        if (b.ship.away) out.applyMatrix4(b.ship.deltaInv)
         this.pos.copy(out)
       } else this.pos.copy(out).setY(STREET_Y)
       this.vel.set(0, 0, 0); this.vy = 0
       this.boat = null
-      this.say(`${T.stopName(st.at)} に降りました`)
+      this.say(`${b.stopName(st.at)} に降りました`)
       return
     }
     const n = this.berth()
     if (!n) return
     if (!n.boat) {
       const e = n.call()
-      this.say(e < 0 ? `${T.ship.name} の出航中は連絡艇は運休です` : e < n.eta - 1 ? `連絡艇を呼びました　あと ${Math.ceil(e)} 秒で着きます` : `連絡艇はあと ${Math.ceil(e)} 秒で着きます`)
+      this.say(e < 0 ? `${n.route.ship.name} の出航中は連絡艇は運休です` : e < n.eta - 1 ? `連絡艇を呼びました　あと ${Math.ceil(e)} 秒で着きます` : `連絡艇はあと ${Math.ceil(e)} 秒で着きます`)
       return
     }
     this.boat = n.boat; this.ship = null; this.escort = null
     this.boatLocal.copy(DOOR_IN)
     this.tYaw = this.yaw = -Math.PI / 2 // 客室の前を向く
     this.vel.set(0, 0, 0)
-    this.say(`連絡艇 はやて に乗りました　${T.stopName(1 - n.stop)} 行き`)
+    this.say(`連絡艇 はやて に乗りました　${n.route.stopName(1 - n.stop)} 行き`)
   }
   toggleTram() {
     if (this.inTram) {
@@ -769,7 +769,7 @@ export class Engine {
 
   place() {
     if (this.inTram) return '高架トラム 石垣臨港線'
-    if (this.boat) { const st = this.boat.state(); return st.at >= 0 ? `連絡艇 はやて　${this.tenders.stopName(st.at)}` : `連絡艇 はやて　${this.tenders.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
+    if (this.boat) { const b = this.boat, st = b.state(); return st.at >= 0 ? `連絡艇 はやて　${b.stopName(st.at)}` : `連絡艇 はやて　${b.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
     if (this.lift) return `${this.lift.ship.name} 乗船口　高度 ${alt(this.cam.position.y - 1.68)}`

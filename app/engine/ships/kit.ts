@@ -147,7 +147,8 @@ export interface HullOpt {
 }
 
 const SHADOW_GLSL = /* glsl */ `
-uniform float uS,uRev; uniform sampler2D uShMap;
+uniform float uS,uRev,uVH; uniform vec3 uV0,uV1; uniform sampler2D uShMap;
+bool inVoid(vec3 p){ return all(greaterThan(p,uV0))&&all(lessThan(p,uV1)); }
 float shTex(vec2 p){ float d=texture2D(uShMap,p).r; return uRev>.5?1.-d:d; } uniform mat4 uShMat; uniform float uShBias; varying vec3 vOP;
 float shipShadow(){
   vec4 q=uShMat*vec4(vOP,1.); if(q.x<0.||q.x>1.||q.y<0.||q.y>1.) return 1.;
@@ -219,8 +220,17 @@ export class Ship {
     }
   }
   /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無 */
-  /** 連絡艇が乗り入れる格納庫（船の座標）。stop は艇の着く甲板の中心、ends は扉までの |z|、door は降りた人が立つ位置。open(0〜1) で扉を開く */
-  hangar?: { name: string; stop: THREE.Vector3; ends: number; door: THREE.Vector3; open: (k: number) => void }
+  /**
+   * 連絡艇が乗り入れる格納庫（船の座標）。stop は艇の着く甲板の点（艇は +Z / -Z どちらかを向いて止まる）。
+   * inn は外から stop の手前までの進入路、out は stop を出てから外へ抜ける経路（甲板の高さで指す）。
+   * slow なら艇は格納庫の中で速さを落とす。inside は格納庫の中か、open(0〜1) で扉を開く
+   */
+  hangar?: { name: string; stop: THREE.Vector3; inn: THREE.Vector3[]; out: THREE.Vector3[]; slow?: boolean; inside: (q: THREE.Vector3) => boolean; open: (k: number) => void }
+  /**
+   * 船内の部屋を通すために、内側の構造（機械部の芯と外殻の厚み）を描かず当たり判定からも外す箱（船の座標）。
+   * 機械部は box ごと、外殻の厚みは z < hullZ の部分だけ（外板そのものは切り欠きで抜く）
+   */
+  voids: { box: THREE.Box3; hullZ: number }[] = []
   lounge?: { name: string; spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void; ticker: { update: (dt: number, stage: string) => void } }
   /** 船内の内装。直射光には船の自己影が掛かる（船体の中にあるので、ふだんは日が当たらない） */
   roomMat(color: number, rough = 0.7, metal = 0, pattern = '') {
@@ -308,6 +318,13 @@ export class Ship {
     /** 船の拡大率。窓や外板の割付を実寸に保つために使う */
     uS: { value: 1 }, uRev: { value: 0 },
     uWarm: { value: new THREE.Color(0xffa45a) }, uWin: { value: 0.1 },
+    /** voids の 1 つ目（なければ空の箱）。uVH は外殻の厚みを抜く z の上限 */
+    uV0: { value: new THREE.Vector3(1e9, 1e9, 1e9) }, uV1: { value: new THREE.Vector3(-1e9, -1e9, -1e9) }, uVH: { value: -1e9 },
+  }
+  /** 内側の構造を抜く箱を足す（描画は 1 つ目だけ） */
+  carve(box: THREE.Box3, hullZ: number) {
+    this.voids.push({ box, hullZ })
+    if (this.voids.length === 1) { this.su.uV0.value.copy(box.min); this.su.uV1.value.copy(box.max); this.su.uVH.value = hullZ }
   }
   constructor(public name: string, seed: number, public radius: number, public scale = 1) { this.r = rng(seed) }
 
@@ -344,7 +361,7 @@ export class Ship {
         float sd=1e6,gi=0.;
         for(int i=0;i<8;i++){ vec2 a=uCA[i].xy,b=uCA[i].zw; vec2 pa=vOP.xy-a,ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);
           float d=length(pa-ba*h)-mix(uCB[i].x,uCB[i].y,h); if(d<sd){ sd=d; gi=uCB[i].z; } }
-        if(sd<0.) discard;
+        if(sd<0.||(inVoid(vOP)&&vOP.z<uVH)) discard;
         vec3 Nn=normalize(vON);
         vec2 q=vPU/vec2(uPanel,1.)*max(1.,floor(uS+.5)); vec2 p1=panels(q,1.), p2=panels(q*vec2(3.1,3.)+.37,5.), p3=panels(q*vec2(9.,8.)+.2,9.);
         float sub=step(.62,p1.y), sub2=step(.8,p2.y);
@@ -402,6 +419,7 @@ export class Ship {
     vert: (rig ? 'vOP=position;' : VERT_OP) + 'vHot=hot; vNoW=step(uv.x,-5.);',
     fragPars: `${SHADOW_GLSL} uniform sampler2D uNoise; uniform vec3 uWarm; uniform float uWin; varying float vNoW,vHot; vec3 dE; float dR;`,
     color: /* glsl */ `{
+      if(inVoid(vOP)) discard;
       vec3 fn=abs(normalize(cross(dFdx(vOP),dFdy(vOP)))); vec2 q=(fn.y>.6?vOP.xz:(fn.x>fn.z?vOP.zy:vOP.xy))*uS;
       vec2 a=floor(q/vec2(17.,9.)), b=floor(q/vec2(6.,4.)+.3); float ha=h21(a),hb=h21(b);
       vec2 fa=abs(fract(q/vec2(17.,9.))-.5); vec2 wa=fwidth(q/vec2(17.,9.)); float l=max(smoothstep(.5-wa.x-.02,.5,fa.x),smoothstep(.5-wa.y-.03,.5,fa.y))*smoothstep(.6,.1,max(wa.x,wa.y));

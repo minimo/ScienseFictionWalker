@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
 import { DOME, addDome, hullLayer } from './lounge'
+import { CARGO, CARGO_CUT, addCargo } from './cargo'
 import { GALLERY, addGallery } from './gallery'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
@@ -193,7 +194,7 @@ export function shipC1() {
   ])
   s.hull(body, {
     color: 0xb9bfcc, trim: 0xff9440, panel: 34, under: 0xff8a3c, underI: 0.55, band: [-262, 12, 0xd87a35],
-    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2]],
+    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2], CARGO_CUT],
     ...markings([
       { box: [-236, 202, -130, 260], text: 'C1', color: '#23262e' },
       { box: [-112, 226, -12, 252], text: 'ANVIL', color: '#2b2f38' },
@@ -235,7 +236,9 @@ export function shipC1() {
   s.hull(stern, { ...skin, plates: 10 }, { segU: 130 })
   s.radiators(-600, 312, 210, 34, 108, 16)
   for (const z of [-1, 1]) s.headlight([1084, 160, z * 6], 6, 1400, 0xf2f4ff, 0.36)
-  return s.finish()
+  s.finish()
+  addCargo(s, CARGO)
+  return s
 }
 
 /** 03: 海岸にそびえる垂直船尾の霧中の巨船（約 1700m） */

@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { MeshBVH, type HitPointInfo } from 'three-mesh-bvh'
 import { cutDistance, type Cut, type HullOpt, type Ship } from './kit'
 
-interface Solid { bvh: MeshBVH; cuts?: Cut[]; leg?: boolean }
+interface Solid { bvh: MeshBVH; cuts?: Cut[]; leg?: boolean; carve?: boolean }
 interface Part { inv: THREE.Matrix4; mat: THREE.Matrix4; c: THREE.Vector3; r: number; box: THREE.Box3 }
 interface Hit { t: number; n: THREE.Vector3 }
 
@@ -18,6 +18,8 @@ class ShipCollider {
   sync() { this.prev.copy(this.inv); this.inv.copy(this.ship.group.matrixWorld).invert() }
   private get live() { return this.ship.fold > 0.02 ? this.solids.filter(s => !s.leg) : this.solids }
   private near: Part[] = []
+  /** 船内の部屋を通すために抜いた箱の中か（部屋そのものの部品は抜かない） */
+  private carved(p: THREE.Vector3) { return this.ship.voids.some(v => v.box.containsPoint(p)) }
   constructor(public ship: Ship) {
     const g = ship.group
     g.updateMatrixWorld(true)
@@ -33,6 +35,7 @@ class ShipCollider {
           const mat = new THREE.Matrix4()
           o.getMatrixAt(i, mat)
           const s = box.getBoundingSphere(new THREE.Sphere()).applyMatrix4(mat)
+          if (!o.userData.room && this.carved(s.center)) continue
           this.parts.push({ mat, inv: mat.clone().invert(), c: s.center, r: s.radius, box })
           this.bounds.expandByPoint(s.center)
         }
@@ -41,7 +44,7 @@ class ShipCollider {
       const hull = (o.material as THREE.Material).userData.hull as HullOpt | undefined
       if (hull?.cuts?.length && !o.userData.outer) continue // 外殻の厚みを見せるための内側の複製
       // indirect: 描画と共有しているインデックスを並べ替えない
-      this.solids.push({ bvh: new MeshBVH(o.geometry, { indirect: true }), cuts: hull?.cuts, leg: o.userData.leg })
+      this.solids.push({ bvh: new MeshBVH(o.geometry, { indirect: true }), cuts: hull?.cuts, leg: o.userData.leg, carve: !o.userData.room && ship.voids.length > 0 })
       o.geometry.computeBoundingBox()
       this.bounds.union(o.geometry.boundingBox!)
     }
@@ -62,9 +65,10 @@ class ShipCollider {
       const take = (h: { distance: number; point: THREE.Vector3; face?: { normal: THREE.Vector3 } | null }) => {
         if (!h.face || h.distance > far || (best && h.distance >= best.t)) return
         if (s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0) return // 切り欠きは素通り
+        if (s.carve && this.carved(h.point)) return
         best = { t: h.distance, n: h.face.normal.clone() }
       }
-      if (s.cuts?.length) s.bvh.raycast(ray, THREE.DoubleSide, 0, far).forEach(take)
+      if (s.cuts?.length || s.carve) s.bvh.raycast(ray, THREE.DoubleSide, 0, far).forEach(take)
       else { const h = s.bvh.raycastFirst(ray, THREE.DoubleSide, 0, far); if (h) take(h) }
     }
     const lr = new THREE.Ray(), q = new THREE.Vector3(), m3 = new THREE.Matrix3()
@@ -88,7 +92,7 @@ class ShipCollider {
     }
     for (const s of this.live) {
       const h = s.bvh.closestPointToPoint(p, info, 0, r)
-      if (h && !(s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0)) away(h.point)
+      if (h && !(s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0) && !(s.carve && this.carved(h.point))) away(h.point)
     }
     const c = new THREE.Vector3()
     for (const b of this.near) {

@@ -1,7 +1,7 @@
 // 環境音（すべて WebAudio で合成）: 波・風・船の低周波・足音
 export class Ambience {
   ctx?: AudioContext
-  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private roar!: GainNode; private tram!: GainNode; private siren?: GainNode
+  private master!: GainNode; private wave!: GainNode; private hum!: GainNode; private roar!: GainNode; private tram!: GainNode; private siren?: GainNode; private sirenLp?: BiquadFilterNode
   private noise!: AudioBuffer
   muted = false
   start() {
@@ -35,13 +35,14 @@ export class Ambience {
     const t = this.ctx.currentTime
     this.wave.gain.setTargetAtTime(wave, t, 0.6); this.hum.gain.setTargetAtTime(hum, t, 0.8); this.tram.gain.setTargetAtTime(tram, t, 0.4)
   }
-  /** 発進前の警報。ビー、ビーと低く鳴る警報ブザー（使うときに作る） */
-  alarm(g: number) {
+  /** 発進前の警報。ビー、ビーと低く鳴る警報ブザー（使うときに作る）。
+   *  g は音量、far は 0（間近）〜 1（遠方）。遠いほど高い音が空気に吸われてこもる */
+  alarm(g: number, far = 0) {
     const c = this.ctx
     if (!c || (!this.siren && g < 1e-3)) return
     if (!this.siren) {
       const out = (this.siren = c.createGain()); out.gain.value = 0
-      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 0.7
+      const lp = (this.sirenLp = c.createBiquadFilter()); lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 0.7
       const sh = c.createWaveShaper(), k = new Float32Array(1024)
       for (let i = 0; i < k.length; i++) { const x = i / 511.5 - 1; k[i] = Math.tanh(x * 2.2) }
       sh.curve = k
@@ -60,6 +61,7 @@ export class Ambience {
       out.connect(this.master)
     }
     this.siren.gain.setTargetAtTime(g, c.currentTime, 0.25)
+    this.sirenLp!.frequency.setTargetAtTime(1100 - 800 * far, c.currentTime, 0.25)
   }
   /** 主機の轟音 */
   engine(g: number) { if (this.ctx) this.roar.gain.setTargetAtTime(g, this.ctx.currentTime, 0.9) }

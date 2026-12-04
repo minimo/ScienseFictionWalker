@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { AIRPORT_DATA as D } from './airport-data'
-import { patch, type GlowField } from './atmosphere'
+import { GlowField, patch } from './atmosphere'
 import { M4, instanced, simpleMat } from './city'
 import { cullers } from './lod'
 import { AIRPORT as A, PARKED, addCollider, coast, fromField, height, rng, toField } from './world'
@@ -363,7 +363,7 @@ function lathe(pts: [number, number][], seg: number, part: number, x: number, y:
   const g = new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), seg).rotateX(Math.PI / 2).translate(x, y, z)
   return tag(g, part)
 }
-function planeGeometry(fine: boolean) {
+function planeGeometry(fine: boolean, gear = fine) {
   const seg = fine ? 28 : 10, K = fine ? 8 : 3, parts: THREE.BufferGeometry[] = [fuselage(seg, fine)]
   const up = new THREE.Vector3(0, 1, 0), side = new THREE.Vector3(1, 0, 0)
   const wing = surface([{ x: 1.2, y: 2.0, z: 4.0, c: 8.2, t: 0.13 }, { x: 5.2, y: 2.4, z: 1.96, c: 6.0, t: 0.12 }, { x: 17.0, y: 3.6, z: -4.05, c: 1.5, t: 0.1 }], up, K, 1)
@@ -378,7 +378,7 @@ function planeGeometry(fine: boolean) {
     parts.push(tag(new THREE.CircleGeometry(0.8, Math.max(8, seg / 2)).translate(ex, 1.62, 4.15), 5))
     parts.push(tag(new THREE.BoxGeometry(0.32, 1.0, 3.6).translate(ex, 2.55, 2.1), 1))
   }
-  if (fine) {
+  if (gear) {
     const strut = (x: number, z: number, y0: number, y1: number, r: number) => tag(new THREE.CylinderGeometry(r, r, y1 - y0, 8).translate(x, (y0 + y1) / 2, z), 4)
     const wheel = (x: number, y: number, z: number, r: number, w: number) => tag(new THREE.CylinderGeometry(r, r, w, 16).rotateZ(Math.PI / 2).translate(x, y, z), 6)
     parts.push(strut(0, 15.2, 0.38, 1.6, 0.09), wheel(0.2, 0.38, 15.2, 0.38, 0.24), wheel(-0.2, 0.38, 15.2, 0.38, 0.24))
@@ -451,8 +451,153 @@ function windsock(glow: GlowField) {
   return g
 }
 
+// ---- 誘導路の交差部の隅切り ----
+/** 誘導路の端が別の誘導路か滑走路に取り付く点ごとに、隣り合う枝の舗装の縁のあいだを円弧で埋める */
+function fillets(pos: number[], st: number[], idx: number[]) {
+  const nodes: { p: V2; d: { x: number; z: number; hw: number }[] }[] = []
+  const unit = (x: number, z: number) => { const l = Math.hypot(x, z) || 1; return { x: x / l, z: z / l } }
+  TAXIWAYS.forEach((t, i) => {
+    for (const end of [0, 1]) {
+      const p = end ? t[t.length - 1]! : t[0]!, q = end ? t[t.length - 2]! : t[1]!
+      const d = [{ ...unit(q[0] - p[0], q[1] - p[1]), hw: 11.5 }]
+      if (Math.abs(p[0]) < 3) d.push({ x: 0, z: 1, hw: 22.5 }, { x: 0, z: -1, hw: 22.5 })
+      TAXIWAYS.forEach((o, j) => {
+        if (j === i || lineDist(p[0], p[1], o) > 4) return
+        const a = o[0]!, b = o[o.length - 1]!
+        if (Math.hypot(p[0] - a[0], p[1] - a[1]) < 3) d.push({ ...unit(o[1]![0] - a[0], o[1]![1] - a[1]), hw: 11.5 })
+        else if (Math.hypot(p[0] - b[0], p[1] - b[1]) < 3) { const c = o[o.length - 2]!; d.push({ ...unit(c[0] - b[0], c[1] - b[1]), hw: 11.5 }) }
+        else {
+          let k = 1
+          for (let m = 2; m < o.length; m++) if (segDist(p[0], p[1], o[m - 1]!, o[m]!) < segDist(p[0], p[1], o[k - 1]!, o[k]!)) k = m
+          const u = unit(o[k]![0] - o[k - 1]![0], o[k]![1] - o[k - 1]![1])
+          d.push({ ...u, hw: 11.5 }, { x: -u.x, z: -u.z, hw: 11.5 })
+        }
+      })
+      if (d.length > 1 && !APRONS.some(a => inside(a, p[0], p[1]))) nodes.push({ p, d })
+    }
+  })
+  for (const { p, d } of nodes) {
+    d.sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x))
+    d.forEach((a, n) => {
+      const b = d[(n + 1) % d.length]!
+      let th = Math.atan2(b.z, b.x) - Math.atan2(a.z, a.x)
+      if (th <= 0) th += Math.PI * 2
+      if (th < 0.35 || th > 2.6) return
+      // 枝 a の b 側の縁と、枝 b の a 側の縁の交点 C
+      const Ax = -a.z * a.hw, Az = a.x * a.hw, Bx = b.z * b.hw, Bz = -b.x * b.hw
+      const det = -a.x * b.z + b.x * a.z, rx = Bx - Ax, rz = Bz - Az, s = (-rx * b.z + b.x * rz) / det
+      const cx = p[0] + Ax + a.x * s, cz = p[1] + Az + a.z * s
+      const r = a.hw > 20 || b.hw > 20 ? 30 : 22, k = Math.min(40, r / Math.tan(th / 2))
+      // 円弧の中心は二等分線の上、C から r / sin(θ/2) の距離
+      const bx = a.x + b.x, bz = a.z + b.z, bl = Math.hypot(bx, bz), R0 = (k * Math.tan(th / 2)) || r
+      const ox = cx + (bx / bl) * Math.hypot(k, R0), oz = cz + (bz / bl) * Math.hypot(k, R0)
+      const a1 = Math.atan2(cz + a.z * k - oz, cx + a.x * k - ox)
+      let a2 = Math.atan2(cz + b.z * k - oz, cx + b.x * k - ox)
+      if (a2 - a1 > Math.PI) a2 -= Math.PI * 2
+      if (a1 - a2 > Math.PI) a2 += Math.PI * 2
+      const base = pos.length / 3, N = 8
+      pos.push(cx, 0.1, cz); st.push(0, 5)
+      for (let m = 0; m <= N; m++) { const g = a1 + ((a2 - a1) * m) / N; pos.push(ox + Math.cos(g) * R0, 0.1, oz + Math.sin(g) * R0); st.push(0, 5) }
+      for (let m = 0; m < N; m++) idx.push(base, base + 1 + m, base + 2 + m)
+    })
+  }
+}
+
+// ---- 発着する便: 南西から 04 に着陸し、空いている搭乗口に入って折り返し、04 から北東へ離陸する ----
+interface Leg { p: V2[]; v0: number; v1: number; hold?: number; back?: boolean; alt?: (d: number, L: number) => number; pitch?: (d: number, L: number) => number; gear?: boolean; lit?: (d: number, L: number) => boolean; L: number; T: number; cum: number[] }
+/** 折れ点を半径 r の円弧（2 次ベジェ）で丸める */
+function rounded(p: V2[], r: number): V2[] {
+  const o: V2[] = [p[0]!]
+  for (let i = 1; i < p.length - 1; i++) {
+    const [px, pz] = p[i]!, [ax, az] = p[i - 1]!, [bx, bz] = p[i + 1]!
+    const l1 = Math.hypot(px - ax, pz - az), l2 = Math.hypot(bx - px, bz - pz)
+    const ux = (px - ax) / l1, uz = (pz - az) / l1, vx = (bx - px) / l2, vz = (bz - pz) / l2
+    const phi = Math.acos(Math.max(-1, Math.min(1, ux * vx + uz * vz))), k = Math.min(r * Math.tan(phi / 2), l1 * 0.45, l2 * 0.45)
+    const s: V2 = [px - ux * k, pz - uz * k], e: V2 = [px + vx * k, pz + vz * k]
+    for (let m = 0; m <= 8; m++) { const t = m / 8, a = (1 - t) ** 2, b = 2 * t * (1 - t), c = t * t; o.push([a * s[0] + b * px + c * e[0], a * s[1] + b * pz + c * e[1]]) }
+  }
+  o.push(p[p.length - 1]!)
+  return o
+}
+class Traffic {
+  private legs: Leg[] = []
+  private cycle = 0
+  private gearOn: THREE.InstancedMesh; private gearOff: THREE.InstancedMesh
+  readonly glow = new GlowField()
+  private m = new THREE.Matrix4(); private q = new THREE.Matrix4(); private v = new THREE.Vector3()
+  /** 灯火: 左翼端(赤)・右翼端(緑)・尾部(白)・衝突防止灯(赤の点滅)・閃光灯(白)×2・着陸灯×2 */
+  private lights: [number, number, number][] = [[17.6, 3.75, -4.4], [-17.6, 3.75, -4.4], [0, FC + 1.0, -19.9], [0, FC + FR + 0.15, -2], [17.5, 3.8, -4.6], [-17.5, 3.8, -4.6], [3.6, 2.2, 3.6], [-3.6, 2.2, 3.6]]
+  constructor(root: THREE.Group, mat: THREE.Material) {
+    const F = (u: number, v: number): V2 => [v, u]
+    const TD = HALF - 300, [nv, nu] = STANDS[1]!, park = F(nu, nv - 19.6)
+    const leg = (p: V2[], v0: number, v1: number, o: Partial<Leg> = {}, r = 30) => {
+      const q = rounded(p, r), cum = [0]
+      for (let i = 1; i < q.length; i++) cum.push(cum[i - 1]! + Math.hypot(q[i]![0] - q[i - 1]![0], q[i]![1] - q[i - 1]![1]))
+      const L = cum[cum.length - 1]!
+      this.legs.push({ gear: true, ...o, p: q, v0, v1, L, cum, T: o.hold ?? (2 * L) / (v0 + v1) })
+    }
+    const glide = (d: number, L: number) => { const x = L - d; return x < 230 ? 12 * (x / 230) ** 1.6 : x * 0.0524 }
+    leg([F(TD + 6500, 0), F(TD, 0)], 74, 68, { alt: glide, pitch: (d, L) => (L - d < 230 ? 0.045 + 0.035 * (1 - (L - d) / 230) : 0.045), lit: () => true })
+    leg([F(TD, 0), F(-440, 0)], 68, 12, { pitch: d => Math.max(0, 0.08 * (1 - d / 140)), lit: d => d < 600 })
+    leg([F(-440, 0), F(-497, 40), F(-496, 141), F(-480, 184), F(nu, 184), F(nu, 232)], 12, 7)
+    leg([F(nu, 232), park], 7, 0.2)
+    leg([park, park], 0, 0, { hold: 45 })
+    leg([park, F(nu, 232), F(nu, 206), F(nu - 40, 206)], 2.2, 1.2, { back: true }, 22)
+    leg([F(nu - 40, 206), F(740, 206), F(800, 178), F(969, 168), F(969, 70)], 3, 12)
+    leg([F(969, 70), F(969, 20), F(935, 0), F(905, 0)], 12, 0.5, {}, 26)
+    leg([F(905, 0), F(905, 0)], 0, 0, { hold: 12, lit: () => true })
+    leg([F(905, 0), F(-170, 0)], 0.5, 76, { pitch: (d, L) => 0.13 * Math.max(0, Math.min(1, (d - (L - 160)) / 120)), lit: () => true })
+    leg([F(-170, 0), F(-9000, 0)], 76, 105, { alt: d => 0.13 * (d - 150 * (1 - Math.exp(-d / 150))), pitch: () => 0.13, gear: false, lit: d => d < 2000 })
+    this.legs[this.legs.length - 1]!.gear = undefined
+    this.cycle = this.legs.reduce((a, l) => a + l.T, 0) + 40
+    const mk = (g: THREE.BufferGeometry) => {
+      const im = instanced(g, mat, [new THREE.Matrix4()], true)
+      im.setColorAt(0, new THREE.Color(0, 0, 0))
+      im.frustumCulled = false
+      im.receiveShadow = true
+      root.add(im)
+      return im
+    }
+    this.gearOn = mk(planeGeometry(true)); this.gearOff = mk(planeGeometry(true, false))
+    const add = (c: number, s: number, p: number, b: number) => this.glow.add(0, -9000, 0, c, s, p, b)
+    add(0xff2010, 1.4, 1.1, -1); add(0x20ff60, 1.4, 1.1, -1); add(0xffffff, 1.2, 0.9, -1); add(0xff2010, 2, 1.8, 2.4)
+    add(0xffffff, 3.5, 3, 4); add(0xffffff, 3.5, 3, 4); add(0xfff6e8, 6, 3, 0); add(0xfff6e8, 6, 3, 0)
+    root.add(this.glow.build(true))
+  }
+  update(time: number) {
+    let t = time % this.cycle, i = 0
+    while (i < this.legs.length && t > this.legs[i]!.T) { t -= this.legs[i]!.T; i++ }
+    const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
+    const hide = i >= this.legs.length
+    this.gearOn.visible = this.gearOff.visible = false
+    if (hide) { for (let k = 0; k < this.lights.length; k++) gp.setXYZ(k, 0, -9000, 0); gp.needsUpdate = true; return }
+    const g = this.legs[i]!, a = g.hold !== undefined ? 0 : (g.v1 - g.v0) / g.T, d = g.hold !== undefined ? 0 : Math.min(g.L, g.v0 * t + 0.5 * a * t * t)
+    let k = 1
+    while (k < g.cum.length - 1 && g.cum[k]! < d) k++
+    const [ax, az] = g.p[k - 1]!, [bx, bz] = g.p[k]!, f = (d - g.cum[k - 1]!) / Math.max(1e-6, g.cum[k]! - g.cum[k - 1]!)
+    const x = ax + (bx - ax) * f, z = az + (bz - az) * f
+    let yaw = Math.atan2(bx - ax, bz - az)
+    if (g.back) yaw += Math.PI
+    if (g.hold !== undefined) { const pl = this.legs[i - 1]!, n = pl.p.length; yaw = Math.atan2(pl.p[n - 1]![0] - pl.p[n - 2]![0], pl.p[n - 1]![1] - pl.p[n - 2]![1]) + (pl.back ? Math.PI : 0) }
+    const y = g.alt?.(d, g.L) ?? 0, pitch = g.pitch?.(d, g.L) ?? 0
+    const w = wp(x, y, z)
+    this.m.makeRotationY(yaw + TH).multiply(this.q.makeRotationX(-pitch)).setPosition(w)
+    const gear = g.gear ?? (d < 450)
+    const im = gear ? this.gearOn : this.gearOff
+    im.setMatrixAt(0, this.m); im.instanceMatrix.needsUpdate = true; im.visible = true
+    const lit = g.lit?.(d, g.L) ?? false
+    this.lights.forEach(([lx, ly, lz], n) => {
+      if (n >= 6 && !lit) { gp.setXYZ(n, 0, -9000, 0); return }
+      this.v.set(lx, ly, lz).applyMatrix4(this.m)
+      gp.setXYZ(n, this.v.x, this.v.y, this.v.z)
+    })
+    gp.needsUpdate = true
+  }
+}
+
 export function makeAirport(glow: GlowField) {
   const root = new THREE.Group(), field = new THREE.Group(), r = rng(2013)
+  let planeMat!: THREE.Material
   field.position.set(A.x, A.y, A.z)
   field.rotation.y = TH
   root.add(field)
@@ -469,6 +614,7 @@ export function makeAirport(glow: GlowField) {
   {
     const pos: number[] = [], st: number[] = [], idx: number[] = []
     TAXIWAYS.forEach((t, i) => ribbon(t, 16, 0.06 + i * 0.0015, pos, st, idx))
+    fillets(pos, st, idx)
     add(flatGeo(pos, idx, { name: 'aST', data: st, size: 2 }), taxiMaterial(), true)
   }
   add(polyGeo(APRONS, 0.035), apronMaterial(), true)
@@ -560,7 +706,7 @@ export function makeAirport(glow: GlowField) {
   planes.push({ x: 292, z: 655, ry: Math.PI / 2, liv: 1 })
   {
     const ms = planes.map(p => { const w = wp(p.x, 0, p.z); return M4(w.x, w.y, w.z, 1, 1, 1, p.ry + TH) })
-    const mat = planeMaterial()
+    const mat = (planeMat = planeMaterial())
     for (const [geo, r0, r1, cast] of [[planeGeometry(true), 0, 700, true], [planeGeometry(false), 700, 6000, false]] as const) {
       const im = instanced(geo, mat, ms, cast)
       planes.forEach((p, i) => im.setColorAt(i, new THREE.Color(p.liv / 2, 0, 0)))
@@ -637,7 +783,8 @@ export function makeAirport(glow: GlowField) {
   root.add(windsock(glow))
   // 屋上の障害灯
   for (const [x, z] of [[389, 372], [446, 372], [389, 584], [446, 584]] as const) lamp(x, TERM_H[0]! + 3.6, z, 0xff2010, 1.2, 1, -1, false)
-  return root
+  const traffic = new Traffic(root, planeMat)
+  return Object.assign(root, { traffic, update: (time: number) => traffic.update(time) })
 }
 
 const VIEW_AT = fromField(596, 292), VIEW_DIR = (() => { const a = fromField(530, 335), b = VIEW_AT; return Math.atan2(-(a.x - b.x), -(a.z - b.z)) })()

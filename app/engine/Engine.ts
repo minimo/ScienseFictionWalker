@@ -134,6 +134,7 @@ export class Engine {
   private envRT?: THREE.WebGLRenderTarget
   private raf = 0; private last = 0; private time = 0
   private acc = 0; private frames = 0; private tick = 0
+  private airport!: ReturnType<typeof makeAirport>
   private pr = 1
   /** 近景の影の範囲の中心と、そのときの太陽の向き */
   private shadowAt = new THREE.Vector3(); private shadowSun = new THREE.Vector3()
@@ -176,7 +177,7 @@ export class Engine {
     this.water = makeWater()
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
-    const details = makeDetails(list, lamps), airport = makeAirport(glow)
+    const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
     s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
@@ -710,6 +711,7 @@ export class Engine {
     this.tram.update(dt)
     this.tenders.update(dt)
     this.life.update(this.time, dt)
+    this.airport.update(this.time)
     this.crossing.update(this.time)
     const E = this.escort, before = E && E.deltaInv.clone()
     this.fleet.update(this.time, dt)

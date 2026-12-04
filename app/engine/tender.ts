@@ -20,19 +20,28 @@ type P3 = readonly [number, number, number]
 /**
  * 航路（格納庫を持つ連絡船ごと）: spots は発着場で艇が降りる場所（艇ごとに 1 か所、地面の x, z）、
  * out は発着場の上空から船の近くまでの往路、back は船の近くから発着場の上空までの復路（世界座標）。
- * どちらも LN-057 の船底より下を南へ抜けてから昇る。side は案内板を 2 か所を結ぶ線のどちら側に立てるか
+ * どちらも LN-057 の船底より下を南へ抜けてから昇る。
+ * 降りる場所は発着場（中心 PAD、半径 58m）の上に、半径 40m の円に沿って 60° おきに 6 か所（北の桟橋の付け根は避ける）
  */
-const ROUTES: Record<string, { spots: [number, number][]; out: P3[]; back: P3[]; side: number }> = {
+const PAD = [160, -380] as const
+const spot = (deg: number): [number, number] => [PAD[0] + 40 * Math.sin((deg * Math.PI) / 180), PAD[1] + 40 * Math.cos((deg * Math.PI) / 180)]
+const ROUTES: Record<string, { spots: [number, number][]; out: P3[]; back: P3[] }> = {
   'LN-003 グランドアーク': {
-    spots: [[190, -345], [205, -398]], side: -1,
+    spots: [spot(30), spot(90)],
     out: [[330, 95, -540], [700, 350, -1300], [2500, 900, -3500]],
     back: [[3300, 800, -3000], [900, 300, -1000], [380, 120, -650]],
   },
   // C1 へは LN-003 の上を越えて行く
   'C1 アンヴィル': {
-    spots: [[122, -372], [150, -418]], side: 1,
+    spots: [spot(150), spot(210)],
     out: [[250, 110, -560], [1400, 1300, -2800], [3600, 2350, -6200]],
     back: [[3900, 2350, -6000], [1600, 1250, -2600], [430, 140, -640]],
+  },
+  // T-03 へは LN-057 の船底の下を南へ抜けてから南南西へ。脚の並ぶ西側は避ける
+  'T-03 モノリス': {
+    spots: [spot(270), spot(330)],
+    out: [[221, 100, -823], [-30, 700, -2600]],
+    back: [[-30, 700, -2600], [221, 110, -823]],
   },
 }
 
@@ -303,7 +312,7 @@ export class Route {
       const b = new Tender(new THREE.Vector3(x, STREET_Y + LEG, z), ship, def.out, def.back)
       b.t = (b.cycle * i) / 2 + 10; b.place(0); this.boats.push(b); group.add(b.group)
     })
-    group.add(padSign(this.boats.map(b => b.spot), ship.name, def.side))
+    group.add(padSign(this.boats.map(b => b.spot), ship.name))
   }
   /** 船が停泊していて乗り入れられるか */
   ready() { const s = this.ship, f = this.fleet.flights.find(f => f.ship === s); return !s.away && (f?.phase ?? 'dock') === 'dock' }
@@ -363,11 +372,13 @@ export class Tenders {
 }
 
 /** 発着場の、艇の降りる場所の脇に立てる案内板と、降りる場所の印 */
-function padSign(spots: THREE.Vector3[], to: string, side: number) {
+function padSign(spots: THREE.Vector3[], to: string) {
   const g = new THREE.Group(), posts: THREE.Matrix4[] = []
   const a = spots[0]!, b = spots[1]!, ry = Math.atan2(b.x - a.x, b.z - a.z)
   const n = [Math.cos(ry), -Math.sin(ry)] as const // 板の面の向き（2 か所を結ぶ線に直角）
-  const x = (a.x + b.x) / 2 + side * n[0] * 16, z = (a.z + b.z) / 2 + side * n[1] * 16
+  // 2 か所の間の、発着場の外寄り（中心から遠い側）に立てる
+  const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, side = Math.sign((mx - PAD[0]) * n[0] + (mz - PAD[1]) * n[1]) || 1
+  const x = mx + side * n[0] * 12, z = mz + side * n[1] * 12
   const m = patch(new THREE.MeshBasicMaterial({ map: textTexture(`連絡艇のりば　${to} 行き`, 1536, 180, '#14171c', '#ffd9a8', 92), color: new THREE.Color(1.4, 1.4, 1.4) }), { key: 'sign' })
   for (const f of [1, -1]) {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.2), m)

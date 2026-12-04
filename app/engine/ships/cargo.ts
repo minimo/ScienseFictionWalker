@@ -7,17 +7,29 @@ import { rng } from '../world'
 import type { Cut, Ship } from './kit'
 import { TAGS, Ticker, mountRoom, shellOf } from './lounge'
 
+/** 部屋の点（m）と船の座標で指す点 */
+type P3 = [number, number, number]
 /**
- * C1 アンヴィルの船内: 左舷（+Z）の外板に口を開けた格納庫と、その奥の貨物ホールを見下ろす見学通路、船首側の展望ラウンジ。
- * 格納庫は外殻と機械部の芯をまたぐので、その範囲の芯は抜く（Ship.carve）。
- * c は部屋の原点（格納庫の甲板の中央）の船の座標。部屋の中は m 単位で、+X が船首、+Z が格納庫の口
+ * 貨物船の船内（C1 アンヴィル・T-03 モノリス）: 舷側（+Z）の外板に口を開けた格納庫と、その奥の貨物ホールを見下ろす見学通路、船首側の展望ラウンジ。
+ * c は部屋の原点（格納庫の甲板の中央）の船の座標。部屋の中は m 単位で、+X が船首、+Z が格納庫の口。
+ * tag は掲示板の船名、bz1 は格納庫の口の手前の z（外板より内側）、carve は外殻と機械部の芯をまたぐ船でその範囲の芯を抜くか（Ship.carve）。
+ * far は連絡艇の遠くの経路（m、部屋の座標）: inn は口の前へ来るまで（遠い順）、out は口を出てから（近い順）
  */
-export const CARGO = { c: [560, 163, 75] as [number, number, number] }
-/** 格納庫の口（外板の切り欠き。船の座標）。カプセルは両舷を抜くので、右舷側は奥の機械部が見える凹みになる */
-export const CARGO_CUT: Cut = [556, 166, 564, 166, 3.5, 3.5, 0.6]
+export interface CargoRoom { c: P3; tag: number; bz1: number; carve?: boolean; far: { inn: P3[]; out: P3[] } }
+export const CARGO: CargoRoom = {
+  c: [560, 163, 75], tag: 11, bz1: 158, carve: true,
+  far: { inn: [[-22, 1050, 3600], [-22, 300, 1200]], out: [[10, 320, 1200], [10, 1100, 3600]] },
+}
+/** T-03 は角ばった船首の下の方（中は空き）。LN-003 の船尾の西を抜け、船の右舷に沿って船首へ飛ぶ */
+export const MONO: CargoRoom = {
+  c: [955, 166, 124], tag: 303, bz1: 152,
+  far: { inn: [[-8775, 300, 1925], [-3000, 150, 1925], [-600, 60, 1000]], out: [[-500, 150, 1300], [-3000, 300, 2100], [-8775, 450, 2100]] },
+}
+/** 格納庫の口（外板の切り欠き。船の座標）。幅 88m・高さ 42m のカプセルで、両舷を抜く（反対舷は奥が見える凹み）。S は船の拡大率 */
+export const cargoCut = (r: CargoRoom, S: number): Cut => [r.c[0] - 24 / S, r.c[1] + 18 / S, r.c[0] + 24 / S, r.c[1] + 18 / S, 21 / S, 21 / S, 0.6]
 
-/** 格納庫: 幅 ±BX、奥の壁 BZ0 から口の手前 BZ1 まで（外板は z ≒ 160〜165）、天井 BH。DZ は扉の位置 */
-const BX = 45, BZ0 = -40, BZ1 = 158, BH = 34, DZ = 154
+/** 格納庫: 幅 ±BX、奥の壁 BZ0 から口の手前 bz1 まで、天井 BH。扉は bz1 の 4m 手前 */
+const BX = 45, BZ0 = -40, BH = 34
 /** 展望ラウンジ（格納庫の船首側の壁の向こう）と、貨物ホール（格納庫の奥の壁の向こう。床は HF） */
 const LX0 = 46, LX1 = 118, LZ = 36, LH = 10
 const HX0 = -72, HX1 = 128, HZ0 = -262, HZ1 = -41, HF = -42
@@ -26,7 +38,8 @@ const CW = 28, CEND = -246
 /** 艇の通り道: 入るときは x = IN、口から奥へ進んで回り込み、x = OUT を口の方へ向いて STOP に止まる */
 const IN = -22, OUT = 10, STOP = 30
 
-export function addCargo(s: Ship, room: typeof CARGO) {
+export function addCargo(s: Ship, room: CargoRoom) {
+  const BZ1 = room.bz1, DZ = BZ1 - 4
   const S = s.scale, rnd = rng(1101), k = new Kit(), box = new Kit(), parts: THREE.Object3D[] = []
   const B = (m: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number, ry = 0, geo?: THREE.BufferGeometry) => k.put(m, M4(x, y, z, w, h, d, ry), geo)
   /** 2 点の範囲で箱を置く */
@@ -107,7 +120,7 @@ export function addCargo(s: Ship, room: typeof CARGO) {
   }
   // 電光掲示板: 窓の上の帯（ラウンジの中から見て右へ u が増える）
   const TL = 2 * LZ - 2, TH = 1.3, ty = 9.15
-  const ticker = new Ticker(TL, TH, [new THREE.PlaneGeometry(TL, TH).rotateY(-Math.PI / 2).translate(LX1 - 0.35, ty, 0)], TAGS[11]!, false,
+  const ticker = new Ticker(TL, TH, [new THREE.PlaneGeometry(TL, TH).rotateY(-Math.PI / 2).translate(LX1 - 0.35, ty, 0)], TAGS[room.tag]!, false,
     [-1, 1].map(sg => new THREE.PlaneGeometry(TL, 0.12).rotateY(-Math.PI / 2).translate(LX1 - 0.34, ty + sg * (TH / 2 + 0.06), 0)))
 
   // ---- 貨物ホール: 格納庫の奥。床は 42m 下で、コンテナの山と天井走行クレーン。格納庫の甲板の高さに見学通路が延びる ----
@@ -179,16 +192,16 @@ export function addCargo(s: Ship, room: typeof CARGO) {
     has: q => inBay(q) || (q.x > LX0 - 1 && q.x < LX1 + 1 && Math.abs(q.z) < LZ + 1 && q.y > -1 && q.y < LH + 1) || (q.x > HX0 - 1 && q.x < HX1 + 1 && q.z > HZ0 - 1 && q.z < HZ1 + 1 && q.y > HF - 1 && q.y < BH + 1),
   })
 
-  // 格納庫と展望ラウンジは外殻と機械部の芯をまたぐので、その範囲の芯を抜く（外板は口の切り欠きで抜く）
+  // 格納庫と展望ラウンジが外殻と機械部の芯をまたぐ船では、その範囲の芯を抜く（外板は口の切り欠きで抜く）
   const c0 = new THREE.Vector3(...room.c), L = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).divideScalar(S).add(c0)
-  s.carve(new THREE.Box3(L(-BX - 3, -3.6, BZ0 - 5), L(LX1 + 6, BH + 3, 210)), L(0, 0, 153).z)
+  if (room.carve) s.carve(new THREE.Box3(L(-BX - 3, -3.6, BZ0 - 5), L(LX1 + 6, BH + 3, 210)), L(0, 0, 153).z)
 
   // 連絡艇: 口から x = IN を奥へ進み、奥で回り込んで x = OUT を口の方へ向いて止まる。出るときはそのまま口から出る
   const arc = (a: number) => L(-6 + Math.cos(a) * 16, 0, -6 + Math.sin(a) * 16)
   s.hangar = {
     name: `${s.name} 格納庫`, stop: L(OUT, 0, STOP), slow: true,
-    inn: [L(IN, 1050, 3600), L(IN, 300, 1200), L(IN, 14, 420), L(IN, 1, 250), L(IN, 0, 165), L(IN, 0, 80), L(IN, 0, 10), arc(Math.PI), arc(Math.PI * 1.25), arc(Math.PI * 1.5), arc(Math.PI * 1.75), arc(0), L(OUT, 0, 10)],
-    out: [L(OUT, 0, 80), L(OUT, 0, 165), L(OUT, 2, 250), L(OUT, 20, 420), L(OUT, 320, 1200), L(OUT, 1100, 3600)],
+    inn: [...room.far.inn.map(p => L(...p)), L(IN, 14, 420), L(IN, 1, 250), L(IN, 0, 165), L(IN, 0, 80), L(IN, 0, 10), arc(Math.PI), arc(Math.PI * 1.25), arc(Math.PI * 1.5), arc(Math.PI * 1.75), arc(0), L(OUT, 0, 10)],
+    out: [L(OUT, 0, 80), L(OUT, 0, 165), L(OUT, 2, 250), L(OUT, 20, 420), ...room.far.out.map(p => L(...p))],
     inside: q => inBay(q.clone().sub(c0).multiplyScalar(S)),
     open: (k) => { for (const { o, sg } of leaves) o.position.set((sg * (BX + 2) * THREE.MathUtils.smoothstep(k, 0.15, 1)) / S, 0, (-6 * THREE.MathUtils.smoothstep(k, 0, 0.15)) / S) },
   }

@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
 import { DOME, addDome, hullLayer } from './lounge'
-import { CARGO, CARGO_CUT, addCargo } from './cargo'
+import { CARGO, MONO, addCargo, cargoCut } from './cargo'
 import { GALLERY, addGallery } from './gallery'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
@@ -194,7 +194,7 @@ export function shipC1() {
   ])
   s.hull(body, {
     color: 0xb9bfcc, trim: 0xff9440, panel: 34, under: 0xff8a3c, underI: 0.55, band: [-262, 12, 0xd87a35],
-    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2], CARGO_CUT],
+    cuts: [[40, 214, 470, 196, 22, 12, 1.3], [470, 196, 800, 176, 7, 3, 0.9], [-250, 118, -60, 122, 4, 6, 1.6], [-60, 122, 60, 180, 5, 4, 1.4], [420, 128, 720, 134, 9, 14, 1.1], [-240, 66, 320, 88, 8, 22, 0.8], [520, 238, 820, 206, 2, 4, 0.2], cargoCut(CARGO, 6)],
     ...markings([
       { box: [-236, 202, -130, 260], text: 'C1', color: '#23262e' },
       { box: [-112, 226, -12, 252], text: 'ANVIL', color: '#2b2f38' },
@@ -317,15 +317,18 @@ export function ship03() {
   ])
   s.hull(bow, {
     color: 0x66747f, trim: 0xffa050, panel: 40, rough: 0.5, under: 0xffa860, underI: 0.1,
+    cuts: [cargoCut(MONO, 5)], // 格納庫の口（中は cargo.ts）
     // 船名は船首の側面に置く
     ...markings([
       { box: [490, 252, 910, 296], text: 'TRANSIT MONOLITH', color: '#d8dee0' },
       { box: [490, 224, 910, 239], text: 'ORBITAL FREIGHT', color: '#d8dee0' },
     ]),
-  }, { segU: 190 })
+  }, { segU: 190, core: false, depth: 2 }) // 船首の中は空き（格納庫と展望ラウンジ）。外殻の厚みは口の縁だけに見せる
   s.citadel(470, 344, 0, 150, 92, 84, 56) // 小型の艦橋
   for (const z of [-1, 1]) s.headlight([993, 206, z * 150], 9, 1600, 0xf2f4ff, 0.36)
-  return s.finish()
+  s.finish()
+  addCargo(s, MONO)
+  return s
 }
 
 /** M7: 落日を背に立つ歩脚の巨船（約 1250m） */

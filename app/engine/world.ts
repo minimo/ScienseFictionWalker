@@ -239,6 +239,9 @@ const onPier = (x: number, z: number) =>
   || onQuay(x, z, 0.8) || onDock(x, z, 0.5)
   || Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR - 1
 
+/** 歩いて立てる場所か（桟橋・岸壁・発着場、または波打ち際より陸側） */
+export const standable = (x: number, z: number) => onPier(x, z) || coast(x, z) >= -46
+
 /** 進行方向 1.5m 先までの平均勾配で登坂可否を判定（下りは制限しない） */
 function tooSteep(ox: number, oz: number, x: number, z: number) {
   const l = Math.hypot(x - ox, z - oz)

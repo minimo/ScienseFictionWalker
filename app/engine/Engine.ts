@@ -16,11 +16,11 @@ import { makeStreetProps, makeTrees } from './city'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
-import type { Ship } from './ships/kit'
+import { HULL_LAYER, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, walkHeight } from './world'
+import { HALL, PIER, PLACES, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
 
 export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean; /** 上空の視点の高度 */ alt?: number; /** 数字キーのない視点（?view=11 以降）。草木の密度には影響させない */ extra?: boolean }
 // yaw: 0 で -Z（南）方向、正で左（東）。π で北
@@ -49,10 +49,10 @@ const SanitizeShader = {
 }
 
 const FinalShader = {
-  uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uT: { value: 0 }, uAsp: { value: 1.7 }, uCine: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uT: { value: 0 }, uAsp: { value: 1.7 }, uCine: { value: 0 }, uFade: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: /* glsl */ `
-    varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uExp,uT,uAsp,uCine;
+    varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uExp,uT,uAsp,uCine,uFade;
     vec3 RRT(vec3 v){ vec3 a=v*(v+.0245786)-.000090537; vec3 b=v*(.983729*v+.4329510)+.238081; return a/b; }
     vec3 aces(vec3 c){
       const mat3 I=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777);
@@ -72,12 +72,17 @@ const FinalShader = {
       c=c*.985+.008;
       c=pow(c,vec3(1./2.2));
       c+=(h(gl_FragCoord.xy+fract(uT)*917.)-.5)*.022;
+      c*=1.-uFade;
       float bar=uCine*(.5-.5*uAsp/2.39); if(abs(d.y)>.5-max(bar,0.)) c=vec3(0.);
       gl_FragColor=vec4(c,1.);
     }`,
 }
 
 const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0)
+/** 船底の光柱（乗船口）。top は船底側の端、bot は発着場の足もと（ワールド座標） */
+interface Gate { ship: Ship; top: THREE.Vector3; bot: THREE.Vector3 }
+/** 光柱の昇降。up は乗船、go は昇降中（下船は暗転してから降り始める） */
+interface Lift extends Gate { up: boolean; go: boolean; t: number; dur: number; from: THREE.Vector3; deck?: THREE.Vector3 }
 const next = () => new Promise(r => setTimeout(r, 16))
 
 export class Engine {
@@ -107,6 +112,9 @@ export class Engine {
   /** 乗っている船の傾き。甲板の上では船の床を水平として扱う */
   private tilt = new THREE.Quaternion()
   private baked = new Map<Ship, [number, number]>()
+  private lift: Lift | null = null
+  /** 画面の暗転 0〜1 と、その目標 */
+  private fade = 0; private fadeTo = 0
   note = ''; private noteT = 0
   yaw = 0; pitch = 0; inTram = false; local = new THREE.Vector3()
   preset = 'golden'
@@ -123,7 +131,7 @@ export class Engine {
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { flying: boolean; inTram: boolean; near: boolean; note: string; trip: string; depart: string; place: string; preset: string; fps: number }) => void = () => {}
+  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -134,6 +142,8 @@ export class Engine {
     this.r.shadowMap.type = THREE.PCFShadowMap
     this.r.shadowMap.autoUpdate = false // 影は 2 フレームに 1 度、反射パスの先頭で更新する
     el.appendChild(this.r.domElement)
+    this.cam.layers.enable(HULL_LAYER)
+    this.refl.cam.layers.enable(HULL_LAYER)
   }
 
   async build(progress: (t: string, p: number) => void) {
@@ -217,6 +227,7 @@ export class Engine {
     this.inTram = !!v.tram
     this.flying = !!v.alt
     this.ship = this.escort = null
+    this.lift = null; this.fade = this.fadeTo = 0
     this.tilt.identity()
     this.tick = 0
     this.tYaw = this.yaw = v.yaw; this.tPitch = this.pitch = v.pitch
@@ -242,6 +253,7 @@ export class Engine {
     return this.fleet.flights.filter(f => f.phase === 'dock').sort((a, b) => a.ship.group.position.distanceTo(p) - b.ship.group.position.distanceTo(p))[0]
   }
   depart() {
+    if (this.lift) return
     const f = this.nextTrip()
     if (!f) return
     f.start()
@@ -259,6 +271,8 @@ export class Engine {
   }
   nearTram() { return !this.inTram && !this.flying && !this.ship && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60 }
   toggleFly() {
+    if (this.lift) return
+    if (this.inLounge()) { this.say('船内では飛べません'); return }
     if (!this.flying) {
       if (this.inTram) this.toggleTram()
       this.takeoff.copy(this.pos)
@@ -388,6 +402,123 @@ export class Engine {
     this.cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
     this.cam.quaternion.premultiply(this.tilt)
   }
+  /** 光柱の両端（停泊中の船のみ）。船底は少し下、足もとは地面の高さ */
+  private ends(ship: Ship, b: Ship['beams'][number]): Gate {
+    const top = new THREE.Vector3(b.x, b.y, b.z).applyMatrix4(ship.home), bot = new THREE.Vector3(b.x, b.y2, b.z).applyMatrix4(ship.home)
+    top.y -= 6
+    bot.y = walkHeight(bot.x, bot.z)
+    return { ship, top, bot }
+  }
+  /** 船内の展望ドームにいるか */
+  private inLounge() {
+    const s = this.ship
+    return !!s?.lounge && s.lounge.has(this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert()))
+  }
+  private docked(s: Ship) { return !s.away && (this.flightOf(s)?.phase ?? 'dock') === 'dock' }
+  /** 立っている場所に降りている、停泊中の船の光柱 */
+  private gate(): Gate | null {
+    if (this.flying || this.inTram || this.ship || this.lift) return null
+    const p = this.pos
+    for (const ship of this.fleet.ships) {
+      if (!this.docked(ship)) continue
+      for (const b of ship.beams) {
+        const bot = new THREE.Vector3(b.x, b.y2, b.z).applyMatrix4(ship.home)
+        // 光柱の裾が足もとから 40m 以内に届いているときだけ
+        if (Math.hypot(p.x - bot.x, p.z - bot.z) < b.r * ship.scale * 1.3 && bot.y - p.y < 40 && bot.y - p.y > -5) return this.ends(ship, b)
+      }
+    }
+    return null
+  }
+  /** 乗っている船から下りられる光柱（裾が歩ける場所に届いているもの） */
+  private exit(): Gate | null {
+    const s = this.ship
+    if (!s || this.lift || !this.docked(s)) return null
+    for (const b of s.beams) {
+      const g = this.ends(s, b)
+      if (standable(g.bot.x, g.bot.z) && new THREE.Vector3(b.x, b.y2, b.z).applyMatrix4(s.home).y - g.bot.y < 40) return g
+    }
+    return null
+  }
+  /** (x, z) の近くで、船の上の立てる平らな場所（停泊時の座標）。アンテナの天辺などは避ける */
+  private deckOn(ship: Ship, x: number, z: number) {
+    const C = this.collider, o = new THREE.Vector3(), top = (px: number, pz: number) => C.probe(o.set(px, 30000, pz), DOWN, 40000, ship)
+    for (let i = 0; i < 90; i++) {
+      const r = i ? 4 * Math.ceil(i / 6) : 0, a = i * 2.4, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r
+      const h = top(px, pz)
+      if (!h || h.n.y < 0.85) continue
+      if ([[2.5, 0], [-2.5, 0], [0, 2.5], [0, -2.5]].some(([dx, dz]) => { const g = top(px + dx!, pz + dz!); return !g || Math.abs(g.y - h.y) > 0.8 })) continue
+      const s = new THREE.Vector3(px, h.y, pz)
+      if (C.probe(s.clone().setY(h.y + 0.3), UP, 3, ship)) continue
+      return s
+    }
+    return null
+  }
+  /** E: トラムの乗り降り、連絡船の乗船・下船 */
+  use() {
+    if (this.lift) return
+    if (this.inTram || this.nearTram()) { this.toggleTram(); return }
+    const g = this.gate()
+    if (g) {
+      // 展望ドームのある船はその中の島へ、なければ上甲板へ出る
+      const deck = g.ship.lounge ? g.ship.lounge.spawn.clone().applyMatrix4(g.ship.home) : this.deckOn(g.ship, g.top.x, g.top.z)
+      if (!deck) { this.say('この船には乗れません'); return }
+      this.lift = { ...g, up: true, go: true, t: 0, dur: clamp((g.top.y - this.pos.y) / 24, 4, 14), from: this.pos.clone(), deck }
+      this.vel.set(0, 0, 0); this.vy = 0
+      this.say(`${g.ship.name} に乗船します`)
+      return
+    }
+    const x = this.exit()
+    if (x) {
+      this.lift = { ...x, up: false, go: false, t: 0, dur: clamp((x.top.y - x.bot.y) / 24, 4, 14), from: x.top.clone() }
+      this.vel.set(0, 0, 0); this.vy = 0
+      this.say(`${x.ship.name} から下船します`)
+    }
+  }
+  /** 光柱の中を昇り降りする。乗船は船底で暗転して甲板へ、下船は暗転してから船底を出て発着場へ降りる */
+  private climb(dt: number) {
+    const L = this.lift!, p = this.pos
+    if (!L.go) {
+      // 甲板で暗転を待ってから光柱の上端へ
+      this.fadeTo = 1
+      if (this.fade < 1) { this.walkDeckCam(); return }
+      L.go = true; this.ship = null; p.copy(L.from); this.fadeTo = 0
+    }
+    L.t += dt
+    const k = Math.min(1, L.t / L.dur), e = THREE.MathUtils.smootherstep(k, 0, 1)
+    if (L.up) {
+      // 最初の 1.5 秒で光柱の中心へ寄り、昇っていく
+      const c = THREE.MathUtils.smoothstep(L.t, 0, 1.5)
+      p.set(L.from.x + (L.top.x - L.from.x) * c, L.from.y + (L.top.y - L.from.y) * e, L.from.z + (L.top.z - L.from.z) * c)
+      if (L.dur - L.t < 0.55) this.fadeTo = 1
+      if (k >= 1 && this.fade >= 1) {
+        this.ship = L.ship; p.copy(L.deck!); this.lift = null; this.fadeTo = 0
+        if (L.ship.lounge) {
+          // 船首の方を向く
+          const e = L.ship.home.elements, fx = e[0]! * L.ship.nose, fz = e[2]! * L.ship.nose
+          this.tYaw = this.yaw = Math.atan2(-fx, -fz); this.tPitch = this.pitch = 0.02
+        }
+        this.say(L.ship.lounge ? `${L.ship.name} 展望ドーム` : `${L.ship.name} に乗船しました`)
+      }
+    } else {
+      p.set(L.bot.x, L.top.y + (L.bot.y - L.top.y) * e, L.bot.z)
+      if (k >= 1) { this.lift = null; this.say('発着場に降りました') }
+    }
+    this.cam.position.set(p.x, p.y + 1.68, p.z)
+    this.look()
+  }
+  private walkDeckCam() {
+    this.cam.position.set(this.pos.x, this.pos.y + 1.68, this.pos.z).applyMatrix4(this.ship!.delta)
+    this.look()
+  }
+  /** 画面下に出す操作の案内 */
+  private act() {
+    if (this.lift) return ''
+    if (this.inTram) return 'E：降りる'
+    if (this.nearTram()) return 'E：トラムに乗る'
+    const g = this.gate()
+    if (g) return `E：${g.ship.name} に乗船する`
+    return this.exit() ? 'E：下船する（光柱で発着場へ降ります）' : ''
+  }
   toggleTram() {
     if (this.inTram) {
       this.inTram = false
@@ -408,7 +539,7 @@ export class Engine {
       const n = /^Digit([0-9])$/.exec(e.code)
       if (n) this.go((+n[1]! + 9) % 10)
       if (e.code === 'KeyT') { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
-      if (e.code === 'KeyE' && (this.inTram || this.nearTram())) this.toggleTram()
+      if (e.code === 'KeyE') this.use()
       if (e.code === 'KeyF') this.toggleFly()
       if (e.code === 'KeyR') this.depart()
       if (e.code === 'KeyC') this.cine = !this.cine
@@ -449,16 +580,19 @@ export class Engine {
     const sp = this.inTram ? 1.5 : run ? (has('AltLeft') ? 40 : 10) : 2.6
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
     const a = 1 - Math.exp(-dt * 9)
-    if (!this.flying) this.vel.x += (((-sy * f + cy * st) / len) * sp - this.vel.x) * a
-    if (!this.flying) this.vel.z += (((-cy * f - sy * st) / len) * sp - this.vel.z) * a
+    const walk = !this.flying && !this.lift
+    if (walk) this.vel.x += (((-sy * f + cy * st) / len) * sp - this.vel.x) * a
+    if (walk) this.vel.z += (((-cy * f - sy * st) / len) * sp - this.vel.z) * a
     const s = 1 - Math.exp(-dt * 26)
     this.yaw += (this.tYaw - this.yaw) * s
     this.pitch += (this.tPitch - this.pitch) * s
     if (this.flying) this.fly(dt, f, st, +has('Space') - +has('KeyQ'), run, has('AltLeft', 'AltRight'))
-    const speed = this.flying ? 0 : Math.hypot(this.vel.x, this.vel.z)
+    const speed = walk ? Math.hypot(this.vel.x, this.vel.z) : 0
     this.bob += speed * dt * (run ? 1.5 : 2.4)
     const by = Math.abs(Math.sin(this.bob)) * Math.min(1, speed / 2.6) * 0.035
-    if (this.inTram) {
+    if (this.lift) {
+      this.climb(dt)
+    } else if (this.inTram) {
       this.local.x = clamp(this.local.x + this.vel.x * dt, -10.3, 10.3)
       this.local.z = clamp(this.local.z + this.vel.z * dt, -0.75, 0.95)
       const p = this.local.clone(); p.y = 1.5 + by + Math.sin(this.time * 9) * 0.003
@@ -519,6 +653,10 @@ export class Engine {
     this.cam.updateMatrixWorld()
     cullers.update(this.cam, this.cam.rotation.y, this.pitch)
     this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
+    // 展望ドームの中では、球の内面のディスプレイに船外の景色が映る。船体を描かずに外をそのまま見せる
+    const inside = this.inLounge()
+    if (inside) this.cam.layers.disable(HULL_LAYER); else this.cam.layers.enable(HULL_LAYER)
+    for (const s of this.fleet.ships) s.lounge?.shade(inside && s === this.ship)
     updateGrass(this.grass, c, this.cam.fov)
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
@@ -531,6 +669,8 @@ export class Engine {
     this.tick++
     this.final.uniforms.uT!.value = this.time
     this.final.uniforms.uCine!.value = this.cine ? 1 : 0
+    this.fade = this.fadeTo > this.fade ? Math.min(this.fadeTo, this.fade + dt / 0.45) : Math.max(this.fadeTo, this.fade - dt / 0.7)
+    this.final.uniforms.uFade!.value = this.fade
     this.composer.render(dt)
   }
 
@@ -549,6 +689,8 @@ export class Engine {
     if (this.inTram) return '高架トラム 石垣臨港線'
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
+    if (this.lift) return `${this.lift.ship.name} 乗船口　高度 ${alt(this.cam.position.y - 1.68)}`
+    if (this.inLounge()) return `${this.ship!.name} 展望ドーム　高度 ${alt(this.worldPos().y)}`
     if (this.ship) return `${this.ship.name} 船上　高度 ${alt(this.worldPos().y)}`
     if (this.flying) {
       let best = coast(x, z) > 0 || this.pos.y > 8000 ? '石垣島上空' : '海上', m = 1
@@ -579,7 +721,7 @@ export class Engine {
     return `${on.ship.name}　${on.label()}${eta}`
   }
   private emit() {
-    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
+    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
   }
   start() {
     this.last = performance.now()

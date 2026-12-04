@@ -94,7 +94,7 @@ export function toPlainGroup(ship: Ship, name: string) {
   const dark = standard(ship.darkMat, 'Machinery')
   let hull = 0, light = 0, part = 0
   for (const o of ship.group.children) {
-    if (!(o instanceof THREE.Mesh) || ship.isEffect(o) || o.userData.lite) continue
+    if (!(o instanceof THREE.Mesh) || ship.isEffect(o) || o.userData.lite || o.userData.room) continue // 船内の部屋は書き出さない
     const m = o.material as THREE.MeshStandardMaterial
     if (o instanceof THREE.InstancedMesh) {
       // Blender などで扱えるよう、インスタンスは実体化して結合する

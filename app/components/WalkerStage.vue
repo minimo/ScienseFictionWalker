@@ -8,7 +8,7 @@ const error = ref('')
 const started = ref(false)
 const help = ref(true)
 const views = ref<{ name: string; sub: string }[]>([])
-const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, place: '', preset: '', fps: 0 })
+const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0 })
 let engine: Engine | undefined
 let dead = false
 
@@ -103,6 +103,7 @@ function enter(i?: number) {
           <dt>マウス</dt><dd>見回す（ホイールで望遠）</dd>
           <dt>F</dt><dd>{{ st.flying ? '降りる（船の上にも降りられます）' : '飛ぶ' }}</dd>
           <template v-if="st.flying"><dt>Space / Q</dt><dd>上昇 / 下降</dd></template>
+          <template v-if="!st.flying"><dt>E</dt><dd>トラムの乗り降り / 連絡船の乗船・下船（発着場の光柱の中で）</dd></template>
           <template v-if="st.depart"><dt>R</dt><dd>{{ st.depart }} を宇宙へ出航させる（乗ったままでも行けます）</dd></template>
           <dt>1 – 9, 0</dt><dd>視点を移動</dd>
           <dt>T</dt><dd>時間帯を変える</dd>
@@ -116,7 +117,7 @@ function enter(i?: number) {
         <p aria-live="polite">{{ message || 'G キーで閉じます' }}</p>
       </section>
       <p v-if="st.note" class="act" role="status">{{ st.note }}</p>
-      <p v-else-if="st.inTram || st.near" class="act">E：{{ st.inTram ? '降りる' : 'トラムに乗る' }}</p>
+      <p v-else-if="st.act" class="act">{{ st.act }}</p>
     </template>
     <!-- 地図データの利用条件により、表示切替に関わらず常に出す -->
     <p class="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>　標高: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 標高タイル</a>を加工</p>

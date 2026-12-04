@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
+import { DOME, addDome, hullLayer } from './lounge'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
 
@@ -101,7 +102,9 @@ export function ship057() {
   for (const z of [-5, 5]) s.beam(0, -24, z * 3, -88, 5, 0xffd9a8, 0.55)
   for (const p of [[-320, 34, 0], [328, 0, 0], [-310, 17, 98], [-310, 17, -98]] as const) s.halo([p[0], p[1], p[2]], 0xffffff, 20, 2.2, 1.9)
   for (const z of [-1, 1]) s.headlight([331, -2, z * 8], 3, 2400, 0xf2f4ff, 0.36)
-  return s.finish()
+  s.finish()
+  addDome(s, DOME)
+  return s
 }
 
 /** 003: 弓なりの背と長い垂下翼を持つ大型客船（約 1150m） */
@@ -411,6 +414,7 @@ export class Fleet {
   constructor() {
     const add = (s: Ship, x: number, y: number, z: number, ry: number) => {
       this.ships.push(s.place(x, y, z, ry))
+      if (s.lounge) hullLayer(s)
       this.group.add(s.group)
     }
     // 連絡船は移動する都市。拡大率は各船のコンストラクタ、y は接地脚が海面に届く高さ（脚の下端 × 拡大率）

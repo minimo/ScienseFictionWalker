@@ -161,6 +161,8 @@ o4=instanceMatrix*o4;
 #endif
 vOP=o4.xyz; }`
 
+/** 展望ドームを持つ船の船体を置く描画レイヤー。ドームの中にいる間はカメラから外す */
+export const HULL_LAYER = 3
 type Tag = 'main' | 'thr' | 'leg' | 'beam' | 'head'
 const q4 = new THREE.Matrix4()
 /** 可動部: 頂点ごとの部品番号で姿勢行列を選ぶ */
@@ -216,6 +218,17 @@ export class Ship {
       l.lite.count = l.size.length - lo; l.lite.visible = l.lite.count > 0
     }
   }
+  /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無 */
+  lounge?: { spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void }
+  /** 船内の内装。直射光には船の自己影が掛かる（船体の中にあるので、ふだんは日が当たらない） */
+  roomMat(color: number, rough = 0.7, metal = 0, pattern = '') {
+    return patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, side: THREE.DoubleSide }), {
+      key: `room${[...pattern].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`, direct: 'shipShadow()', lamps: true, uniforms: { ...this.su },
+      vertPars: 'varying vec3 vOP;', vert: VERT_OP, fragPars: SHADOW_GLSL, color: pattern,
+    })
+  }
+  /** 船底の光柱（船の座標）。停泊中は乗船口になる */
+  beams: { x: number; y: number; z: number; y2: number; r: number }[] = []
   /** 反射では省略する小物 */
   small: THREE.Object3D[] = []
   halos: [V3, number, number, number, number, Tag][] = []
@@ -361,8 +374,8 @@ export class Ship {
         // 縁の光条
         float tw=uPanel*.045, px_=fwidth(sd); float brk=smoothstep(.36,.52,vn(vec2(vOP.x*.021,vOP.y*.05+uPanel)));
         hE=uTrim*gi*(clamp((tw+px_*.5-sd)/px_,0.,1.)*min(1.,tw/px_+.15)*2.4*brk+exp(-sd/(uPanel*.55))*.13*(.35+.65*brk));
-        // 船体表面の小窓
-        vec2 wq=vPU*uS/vec2(3.6,.11); vec2 wc=floor(wq); float gz=step(.955,h21(floor(vec2(vPU.x/(uPanel*2.),vPU.y*1.)+.5)))*step(.6,h21(vec2(wc.y,floor(vPU.x/(uPanel*2.)+.5))));
+        // 船体表面の小窓。甲板は水平に重なるので、列は高さの実寸（甲板 3.4m おき）で割り付ける
+        vec2 wq=vec2(vPU.x,vOP.y)*uS/vec2(3.6,3.4); vec2 wc=floor(wq); float gz=step(.955,h21(floor(vec2(vPU.x/(uPanel*2.),vPU.y*1.)+.5)))*step(.6,h21(vec2(wc.y,floor(vPU.x/(uPanel*2.)+.5))));
         vec2 ww=fwidth(wq); float wm=smoothstep(.7,.35,abs(fract(wq.x)-.5)*2.)*smoothstep(.5,.2,abs(fract(wq.y)-.5)*2.);
         wm=mix(wm,.16,smoothstep(.3,1.,max(ww.x,ww.y)));
         hE+=uPorts*step(vHot,.01)*(1.-din)*gz*wm*step(h21(wc+3.),.6)*vec3(1.,.72,.42)*2.2*step(abs(Nn.y),.8);
@@ -741,6 +754,7 @@ export class Ship {
   }
   /** 船底から海面へ降りる光柱 */
   beam(x: number, y: number, z: number, y2: number, r: number, c: number, p = 0.5) {
+    this.beams.push({ x, y, z, y2, r })
     const g = new THREE.CylinderGeometry(r * 0.7, r * 1.25, y - y2, 20, 1, true).translate(x, (y + y2) / 2, z)
     const m = patch(new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(p), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }), {
       key: 'beam', additive: true, uniforms: { uBeam: this.fx.uBeam, uDrop: this.fx.uDrop }, vertPre: 'transformed.y-=uDrop*(1.-uv.y);', vertPars: 'uniform float uDrop; varying vec2 vBU; varying vec3 vBN; varying vec3 vBV;',
@@ -892,6 +906,7 @@ export class Ship {
       return t
     })()
     const R = this.radius * this.scale, cam = new THREE.OrthographicCamera(-R, R, R, -R, 1, R * 4)
+    cam.layers.enableAll() // 展望ドームの中で隠している船体も影に入れる
     const c = this.group.position.clone()
     c.y += R * 0.1
     cam.position.copy(c).addScaledVector(sun, R * 2)

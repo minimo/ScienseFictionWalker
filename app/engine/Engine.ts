@@ -13,8 +13,7 @@ import { inArcade, makeMarket } from './market'
 import { makeBusTerminal, makeTerminal } from './landmarks'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
-import { makeFloats } from './floats'
-import { DECK, Tenders, type Tender } from './tender'
+import { CABIN, DOOR_IN, Tenders, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
@@ -22,7 +21,10 @@ import { HULL_LAYER, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, TOWN, clamp, coast, floatAt, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
+import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
+
+/** 影の中心を求める作業用 */
+const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
 
 export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean; /** 上空の視点の高度 */ alt?: number; /** 数字キーのない視点（?view=11 以降）。草木の密度には影響させない */ extra?: boolean }
 // yaw: 0 で -Z（南）方向、正で左（東）。π で北
@@ -41,7 +43,6 @@ export const VIEWS: View[] = [
   { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
   { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
   { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
-  { name: 'LN-003 洋上発着場', sub: 'グランドアークの乗船口', x: 3867, z: -6540, yaw: 0, pitch: 0.35, fov: 70, preset: 'golden', extra: true },
 ]
 
 /** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
@@ -132,6 +133,8 @@ export class Engine {
   private raf = 0; private last = 0; private time = 0
   private acc = 0; private frames = 0; private tick = 0
   private pr = 1
+  /** 近景の影の範囲の中心と、そのときの太陽の向き */
+  private shadowAt = new THREE.Vector3(); private shadowSun = new THREE.Vector3()
   private prMax = 1.5; private nextPr = 0; private slow = 0; private fast = 0
   private off: (() => void)[] = []
   fps = 0
@@ -172,7 +175,7 @@ export class Engine {
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps)
-    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeFloats(glow), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    s.add(houses, details, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -180,7 +183,7 @@ export class Engine {
     progress('人と車を配置中', 0.8); await next()
     this.life = new Life(v2)
     this.tram = new Tram()
-    this.tenders = new Tenders()
+    this.tenders = new Tenders(this.fleet)
     s.add(this.life.group, this.tram.group, this.tenders.group, glow.build())
     this.refl.hidden.push(this.water, grass, houses, details, ...this.fleet.small())
 
@@ -422,6 +425,13 @@ export class Engine {
     const s = this.ship
     return !!s?.lounge && s.lounge.has(this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert()))
   }
+  /** 連絡船の格納庫の中にいるか */
+  private inHangar() {
+    const s = this.ship, H = s?.hangar
+    if (!s || !H) return false
+    const q = this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(s.home).invert())
+    return Math.abs(q.z - H.stop.z) < H.ends && Math.abs(q.x - H.stop.x) < 8 && Math.abs(q.y - H.stop.y) < 10
+  }
   private docked(s: Ship) { return !s.away && (this.flightOf(s)?.phase ?? 'dock') === 'dock' }
   /** 立っている場所に降りている、停泊中の船の光柱 */
   private gate(): Gate | null {
@@ -465,7 +475,7 @@ export class Engine {
   use() {
     if (this.lift) return
     if (this.inTram || this.nearTram()) { this.toggleTram(); return }
-    if (this.boat || this.berth() >= 0) { this.useBoat(); return }
+    if (this.boat || this.berth()) { this.useBoat(); return }
     const g = this.gate()
     if (g) {
       // 展望室のある船はその中へ、なければ上甲板へ出る
@@ -526,40 +536,52 @@ export class Engine {
     if (this.nearTram()) return 'E：トラムに乗る'
     if (this.boat) {
       const st = this.boat.state(), T = this.tenders
-      return st.at >= 0 ? `E：降りる（${T.berths[st.at]!.name}）` : `${T.berths[st.next]!.name} 行き　到着まで ${Math.ceil(st.eta)} 秒`
+      return st.at >= 0 ? `E：降りる（${T.stopName(st.at)}）　出発まで ${Math.ceil(st.wait)} 秒` : `${T.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
     }
-    const bi = this.berth()
-    if (bi >= 0) return this.tenders.docked(bi) ? `E：連絡艇に乗る（${this.tenders.dest(bi)} 行き）` : `連絡艇はあと ${Math.ceil(this.tenders.eta(bi))} 秒で着きます`
+    const bn = this.berth()
+    if (bn) return bn.boat ? `E：連絡艇に乗る（${this.tenders.stopName(1 - bn.stop)} 行き）` : !this.tenders.ready() ? `${this.tenders.ship.name} の出航中は連絡艇は運休です` : bn.eta > 25 ? 'E：連絡艇を呼ぶ' : `連絡艇はあと ${Math.ceil(bn.eta)} 秒で着きます`
     const g = this.gate()
     if (g) return `E：${g.ship.name} に乗船する`
     return this.exit() ? 'E：下船する（光柱で発着場へ降ります）' : ''
   }
-  /** 立っている場所の前にある連絡艇ののりば（なければ -1） */
+  /** 立っている場所の前にある連絡艇ののりば（発着場か、連絡船の格納庫） */
   private berth() {
-    if (this.flying || this.inTram || this.boat || this.ship || this.lift) return -1
-    return this.pos.y > 3.8 && this.pos.y < 4.3 ? this.tenders.near(this.pos.x, this.pos.z) : -1
+    if (this.flying || this.inTram || this.boat || this.lift) return null
+    return this.tenders.near(this.pos, this.ship)
   }
+  /** 連絡艇の向き（世界座標での船首の方位） */
+  private boatYaw(b: Tender) { const f = new THREE.Vector3(1, 0, 0).applyQuaternion(b.group.quaternion); return Math.atan2(-f.z, f.x) }
   /** E: 連絡艇の乗り降り。停泊中だけ */
   private useBoat() {
     const T = this.tenders
     if (this.boat) {
-      const st = this.boat.state()
-      if (st.at < 0) { this.say(`${T.berths[st.next]!.name} に着くまでお待ちください`); return }
-      this.tYaw = this.yaw += this.boat.group.rotation.y
-      this.pos.copy(T.landing(st.at)); this.vel.set(0, 0, 0); this.vy = 0
+      const b = this.boat, st = b.state()
+      if (st.at < 0) { this.say(`${T.stopName(1 - st.leg)} に着くまでお待ちください`); return }
+      this.tYaw = this.yaw += this.boatYaw(b)
+      const out = b.outside()
+      if (st.at === 1) {
+        // 格納庫の甲板へ。立ち位置は停泊時の船の座標で持つ
+        this.ship = T.ship; this.escort = null
+        if (T.ship.away) out.applyMatrix4(T.ship.deltaInv)
+        this.pos.copy(out)
+      } else this.pos.copy(out).setY(STREET_Y)
+      this.vel.set(0, 0, 0); this.vy = 0
       this.boat = null
-      this.say(`${T.berths[st.at]!.name} に降りました`)
+      this.say(`${T.stopName(st.at)} に降りました`)
       return
     }
-    const i = this.berth(), b = T.docked(i)
-    if (!b) { this.say(`連絡艇はあと ${Math.ceil(T.eta(i))} 秒で着きます`); return }
-    this.boat = b
-    // 乗り口（甲板の中ほどの、のりば側の舷）から乗る
-    const side = new THREE.Vector3(this.pos.x, 0, this.pos.z).applyMatrix4(b.group.matrixWorld.clone().invert()).z > 0 ? 1 : -1
-    this.boatLocal.set(-4, 0, side * 3.2)
-    this.tYaw = this.yaw -= b.group.rotation.y
+    const n = this.berth()
+    if (!n) return
+    if (!n.boat) {
+      const e = n.call()
+      this.say(e < 0 ? `${T.ship.name} の出航中は連絡艇は運休です` : e < n.eta - 1 ? `連絡艇を呼びました　あと ${Math.ceil(e)} 秒で着きます` : `連絡艇はあと ${Math.ceil(e)} 秒で着きます`)
+      return
+    }
+    this.boat = n.boat; this.ship = null; this.escort = null
+    this.boatLocal.copy(DOOR_IN)
+    this.tYaw = this.yaw = -Math.PI / 2 // 客室の前を向く
     this.vel.set(0, 0, 0)
-    this.say(`連絡艇に乗りました　${T.dest(i)} 行き`)
+    this.say(`連絡艇 はやて に乗りました　${T.stopName(1 - n.stop)} 行き`)
   }
   toggleTram() {
     if (this.inTram) {
@@ -635,10 +657,12 @@ export class Engine {
     if (this.lift) {
       this.climb(dt)
     } else if (this.boat) {
-      // 甲板の上を歩く（長椅子の列には入らない）
-      const L = this.boatLocal, nx = clamp(L.x + this.vel.x * dt, DECK.x0, DECK.x1), nz = clamp(L.z + this.vel.z * dt, -DECK.z, DECK.z), B = DECK.bench
-      const inBench = (x: number, z: number) => x > B.x0 && x < B.x1 && Math.abs(z) < B.z
-      if (!inBench(nx, nz)) { L.x = nx; L.z = nz } else if (!inBench(nx, L.z)) L.x = nx; else if (!inBench(L.x, nz)) L.z = nz
+      // 客室の中を歩く: 座席の間の通路と、後ろの立ち席
+      const L = this.boatLocal, C = CABIN
+      let nx = clamp(L.x + this.vel.x * dt, C.x0, C.x1)
+      if (Math.abs(L.z) > C.aisle) nx = Math.min(nx, C.rear)
+      L.x = nx
+      L.z = clamp(L.z + this.vel.z * dt, -(nx < C.rear ? C.rearZ : C.aisle), nx < C.rear ? C.rearZ : C.aisle)
       const o = this.boat.group, p = L.clone(); p.y = 1.62 + by
       this.cam.position.copy(p.applyMatrix4(o.matrixWorld))
       this.pos.copy(L).applyMatrix4(o.matrixWorld)
@@ -697,11 +721,17 @@ export class Engine {
     this.move(dt)
     this.setSpace()
     this.rebake()
-    // 近景の影はカメラ周辺だけに落とす（テクセル単位でスナップ）
+    // 近景の影はカメラ周辺だけに落とす。範囲の中心は視点の前方 55 m だが、そこから 25 m 以上ずれたときだけ動かす
+    // （見回すたびに影マップを動かすと、細い影の縁や床の影がちらつく）。動かすときは太陽から見た座標系でテクセル単位にそろえる
     const c = this.cam.position, d = U.uSunDir.value
-    const fx = -Math.sin(this.yaw) * 55, fz = -Math.cos(this.yaw) * 55, q = 190 / 2048 * 8
-    this.sun.target.position.set(Math.round((c.x + fx) / q) * q, Math.round(c.y / 4) * 4, Math.round((c.z + fz) / q) * q)
-    this.sun.position.copy(this.sun.target.position).addScaledVector(d, 450)
+    const fx = -Math.sin(this.yaw) * 55, fz = -Math.cos(this.yaw) * 55, q = 190 / 2048, sc = this.shadowAt
+    if (this.tick === 0 || Math.hypot(c.x + fx - sc.x, c.z + fz - sc.z) > 25 || Math.abs(c.y - sc.y) > 20 || d.distanceToSquared(this.shadowSun) > 1e-8) {
+      sc.set(c.x + fx, c.y, c.z + fz); this.shadowSun.copy(d)
+      const lz = SUN_Z.copy(d).normalize(), lx = SUN_X.crossVectors(UP_Y, lz).normalize(), ly = SUN_Y.crossVectors(lz, lx)
+      const a = Math.round(sc.dot(lx) / q) * q, b = Math.round(sc.dot(ly) / q) * q, e = Math.round(sc.dot(lz) / 4) * 4
+      this.sun.target.position.copy(lx).multiplyScalar(a).addScaledVector(ly, b).addScaledVector(lz, e)
+      this.sun.position.copy(this.sun.target.position).addScaledVector(lz, 450)
+    }
     this.cam.updateMatrixWorld()
     cullers.update(this.cam, this.cam.rotation.y, this.pitch)
     this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
@@ -739,10 +769,11 @@ export class Engine {
 
   place() {
     if (this.inTram) return '高架トラム 石垣臨港線'
-    if (this.boat) { const st = this.boat.state(); return st.at >= 0 ? `連絡艇 はやて　${this.tenders.berths[st.at]!.name}` : `連絡艇 はやて　${this.tenders.berths[st.next]!.name} 行き　高度 ${Math.round(this.pos.y)} m` }
+    if (this.boat) { const st = this.boat.state(); return st.at >= 0 ? `連絡艇 はやて　${this.tenders.stopName(st.at)}` : `連絡艇 はやて　${this.tenders.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`
     if (this.lift) return `${this.lift.ship.name} 乗船口　高度 ${alt(this.cam.position.y - 1.68)}`
+    if (this.inHangar()) return `${this.ship!.hangar!.name}　高度 ${alt(this.worldPos().y)}`
     if (this.inLounge()) return `${this.ship!.name} ${this.ship!.lounge!.name}　高度 ${alt(this.worldPos().y)}`
     if (this.ship) return `${this.ship.name} 船上　高度 ${alt(this.worldPos().y)}`
     if (this.flying) {
@@ -753,8 +784,6 @@ export class Engine {
       }
       return `${best}　高度 ${alt(this.pos.y)}　${Math.round(this.vel.length())} m/s`
     }
-    const fl = floatAt(x, z)
-    if (fl && this.pos.y > 3.8) return fl.name
     if (z < -3 && this.pos.y > 3.8 && coast(x, z) < 0 && x > -10 && x < 360) return Math.abs(x - PIER.x) > 60 && z < quaySouth(x) - 1 || (Math.abs(x - PIER.x) > PIER.w + 1 && z < quaySouth(x) - 1 && z > -140) ? '離島桟橋' : z > quaySouth(x) - 2 && z > -96 ? '離島ターミナル' : z < PIER.z1 + 20 ? '連絡船発着場' : '連絡船桟橋'
     if (Math.hypot(x + 60, z - 88) < 34) return '730交差点'
     if (Math.hypot(x - 145, z - 340) < 54) return '旧市役所'

@@ -123,6 +123,7 @@ export function ship003() {
     cuts: [
       [-170, 158, 40, 152, 2, 8, 0.15], [40, 152, 200, 96, 8, 34, 0.1], [200, 60, 330, 66, 36, 14, 0.1], [-210, 44, -60, 48, 8, 16, 0.22],
       [310, 136, 500, 130, 9, 12, 0.15], [-60, 34, 150, 44, 9, 22, 0.15], [-330, 6, -230, 18, 5, 6, 0.2],
+      [-77, 198.4, -69, 198.4, 6, 6, 0.15], // 格納庫の口（両舷。扉は gallery.ts）
     ],
     ...markings([
       { box: [-150, 92, 10, 132], text: '003', color: '#4b4642' },
@@ -423,7 +424,7 @@ export class Fleet {
     // 連絡船は移動する都市。拡大率は各船のコンストラクタ、y は接地脚が海面に届く高さ（脚の下端 × 拡大率）
     // LN-057 は離島ターミナルを船体の下に収め、全ての脚が岸壁・桟橋・浜を避けて海に立つ位置と向き
     add(ship057(), PIER.x + 20, 276, PIER.padZ - 40, -0.25)
-    add(ship003(), 4020, 279, -6500, Math.PI)
+    add(ship003(), 3220, 279, -5232, Math.PI) // C1 から離し、LN-057 寄りに置く
     add(shipC1(), 4450, 48, -11274, Math.PI - 2.826)
     add(ship03(), -4324, 30, -7024, Math.PI - 1)
     add(shipM7(), 11500, 44, -5600, Math.PI - 0.15) // 竹富島の南西沖
@@ -436,7 +437,10 @@ export class Fleet {
     const proto = new Ship('shuttle', 5, 30)
     proto.su.uWin.value = 0.1
     proto.hull(new Loft([[-16, 5, 2, 2, 0, 0, 3], [-13, 9, 3.4, 2.6, 0, 0, 3], [2, 9, 3.6, 2.6, 0, 0, 2.8], [12, 5, 2, 2, 0, -0.5, 2.4], [17, 0.4, 0.2, 0.2, 0, -1, 2]]), { color: 0xd5d6da, panel: 4 }, { segU: 40, segV: 32 })
-    proto.hull(new Loft([[-13, 1, 0.3, 0.3, -12, 2, 2], [-6, 5, 0.4, 0.4, -9, 1, 2], [0, 9, 0.6, 0.6, -5, 0, 2], [6, 9, 0.6, 0.6, -5, 0, 2], [13, 1, 0.3, 0.3, -12, 2, 2]].map(a => a) as Station[], 'z'), { color: 0xb8bac2, panel: 4 }, { segU: 40, segV: 20 })
+    // 主翼: 左右対称の後退翼。半翼の断面を z の正側へ折り返して並べる
+    const half: Station[] = [[0, 14, 0.7, 0.7, -5, 0, 2], [4, 11, 0.6, 0.6, -6, 0.2, 2], [9, 6, 0.45, 0.45, -9, 0.8, 2], [14, 2, 0.25, 0.25, -12, 1.4, 2]]
+    const wing = [...half.slice(1).map(([z, ...r]) => [-z, ...r] as Station).reverse(), ...half]
+    proto.hull(new Loft(wing, 'z'), { color: 0xb8bac2, panel: 4 }, { segU: 48, segV: 20 })
     for (const z of [-3, 3]) proto.engine([-16, 0, z], 1.7, [-1, 0, 0], 0xa8c8ff, { power: 9 })
     proto.finish()
     this.catalog.push({ file: 'shuttle', name: '小型シャトル', ship: proto })
@@ -461,13 +465,11 @@ export class Fleet {
   updateLod(cam: THREE.Vector3, pxRad: number) { this.ships.forEach(s => s.updateLod(cam, pxRad)) }
   small() { return this.ships.flatMap(s => s.small) }
   bake(r: THREE.WebGLRenderer, sun: THREE.Vector3) { this.ships.forEach(s => s.bakeShadow(r, sun)) }
-  /** 船の間を流れる小さな航空灯（比較対象になる微小な光） */
+  /** 軌道エレベーターの昇降機の灯り（上り・下り） */
   static traffic() {
     const pos: number[] = [], dir: number[] = [], dat: number[] = [], r = rng(404)
     // 各航路は [始点 x, y, z, 変位 x, y, z]。x は PIER.x を軸に左右反転して使う
     const lanes: [number, number, number, number, number, number][] = [
-      [-2500, 420, -700, 5200, 60, -300], [2600, 700, -900, -6200, 500, -1600], [-600, 900, -1500, -2600, 500, -5200], [900, 300, -400, 1900, 700, -4200],
-      [-1500, 500, -1200, -7200, 700, -2800], [1500, 1500, -3300, -6000, 300, -4200], [-6500, 1900, -5200, 7800, -600, -3600], [300, 200, -1200, 300, 900, -8800],
       // 軌道エレベーターの昇降機（上り・下り）
       [-560, 1300, -16290, 0, 21000, 0], [-220, 22300, -16290, 0, -21000, 0],
     ]

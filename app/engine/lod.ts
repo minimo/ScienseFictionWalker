@@ -1,5 +1,8 @@
 import * as THREE from 'three'
 
+/** 近景の影の範囲の半径（の 2 乗）。Engine の影カメラ（±95 m、中心は視点の前方から最大 25 m ずれる）の角まで含める */
+const SHADOW_R2 = 165 * 165
+
 /** インスタンスを個体単位で間引く: 視界の外と、遠すぎて見えないものを描画対象から外す */
 class Culler {
   src: Float32Array
@@ -19,7 +22,7 @@ class Culler {
     im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     if (!dynamic) { im.computeBoundingSphere(); this.ball = im.boundingSphere!.clone() }
   }
-  update(p: THREE.Vector3, fx: number, fz: number, yaw: number, pitch: number, fov: number, cosLim: number) {
+  update(p: THREE.Vector3, fx: number, fz: number, yaw: number, pitch: number, fov: number, cosLim: number, sx: number, sz: number) {
     if (!this.dynamic) {
       const l = this.last
       if (Math.abs(p.x - l.x) + Math.abs(p.y - l.y) + Math.abs(p.z - l.z) < 4 && Math.abs(yaw - this.lastYaw) < 0.06 && Math.abs(fov - l.w) < 1) return
@@ -33,8 +36,9 @@ class Culler {
     for (let i = 0; i < this.n; i++) {
       const o = i * 16, x = a[o + 12]! - p.x, y = a[o + 13]! - p.y, z = a[o + 14]! - p.z, h2 = x * x + z * z
       if (h2 + y * y > R2 || h2 + y * y < N2) continue
-      // 近くのものは影が視界に入るので向きに関わらず残す
-      if (!steep && h2 > 6400 && x * fx + z * fz < cosLim * Math.sqrt(h2)) continue
+      // 近くのものと、近景の影の範囲（視点の前方 55 m を中心に約 ±95 m）にあるものは、影が視界に入るので向きに関わらず残す。
+      // 外すと、夕方の長い影が見回すたびに出たり消えたりする
+      if (!steep && h2 > 6400 && x * fx + z * fz < cosLim * Math.sqrt(h2) && (a[o + 12]! - sx) ** 2 + (a[o + 14]! - sz) ** 2 > SHADOW_R2) continue
       const q = k * 16
       for (let j = 0; j < 16; j++) d[q + j] = a[o + j]!
       if (this.col) { const c = this.im.instanceColor!.array as Float32Array; c[k * 3] = this.col[i * 3]!; c[k * 3 + 1] = this.col[i * 3 + 1]!; c[k * 3 + 2] = this.col[i * 3 + 2]! }
@@ -60,7 +64,8 @@ export class Cullers {
   update(cam: THREE.PerspectiveCamera, yaw: number, pitch: number) {
     const half = Math.atan(Math.tan((cam.fov * Math.PI) / 360) * cam.aspect) + 0.22 // 更新の間引き分の余裕
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw), cl = Math.cos(Math.min(Math.PI, half / Math.max(0.5, Math.cos(pitch))))
-    for (const c of this.list) c.update(cam.position, fx, fz, yaw, pitch, cam.fov, cl)
+    const p = cam.position, sx = p.x + fx * 55, sz = p.z + fz * 55
+    for (const c of this.list) c.update(p, fx, fz, yaw, pitch, cam.fov, cl, sx, sz)
   }
 }
 export const cullers = new Cullers()

@@ -168,7 +168,8 @@ uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflY;
 vec3 planar(vec3 wp,vec2 off,float stretch){
   vec3 C=cameraPosition; vec3 p=C+(wp-C)*((C.y-uReflY)/max(C.y-wp.y,.01));
   vec4 q=uReflMat*vec4(p,1.); vec2 uv=q.xy/q.w+off;
-  vec3 s=vec3(0.); float j=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837)))+uTime*11.3);
+  // ぼかしの取り方のずらしは地面の位置で決める（画面の画素や時刻で決めると、見回すたびに模様が床の上を這ってちらつく）
+  vec3 s=vec3(0.); float j=fract(52.98*fract(dot(floor(wp.xz*48.),vec2(.06711,.005837))));
   for(int i=0;i<8;i++){ float f=(float(i)+j)/8.-.5; s+=min(texture2D(uRefl,clamp(uv+vec2(f*stretch*.12,f*stretch),.002,.998)).rgb,vec3(9.)); }
   return s/8.;
 }`
@@ -336,9 +337,10 @@ export class GlowField {
   points!: THREE.Points
   /** 全体の明るさ */
   gain = { value: 1 }
-  add(x: number, y: number, z: number, color: THREE.ColorRepresentation, size: number, power = 1, blink = 0) {
+  /** pull: 深度だけをカメラ側へ寄せる距離（m）。天井や壁のすぐそばの灯りが面に切られないように */
+  add(x: number, y: number, z: number, color: THREE.ColorRepresentation, size: number, power = 1, blink = 0, pull = 0) {
     const k = new THREE.Color(color)
-    this.pos.push(x, y, z); this.col.push(k.r * power, k.g * power, k.b * power); this.dat.push(size, blink)
+    this.pos.push(x, y, z); this.col.push(k.r * power, k.g * power, k.b * power); this.dat.push(size, blink, pull)
     return this.pos.length / 3 - 1
   }
   build(dynamic = false) {
@@ -347,16 +349,16 @@ export class GlowField {
     if (dynamic) p.setUsage(THREE.DynamicDrawUsage)
     g.setAttribute('position', p)
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3))
-    g.setAttribute('dat', new THREE.Float32BufferAttribute(this.dat, 2))
+    g.setAttribute('dat', new THREE.Float32BufferAttribute(this.dat, 3))
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       uniforms: { ...U, uGain: this.gain } as Record<string, THREE.IUniform>,
       vertexShader: /* glsl */ `
-        attribute vec3 color; attribute vec2 dat; varying vec3 vC; uniform float uPxH,uGain;
+        attribute vec3 color; attribute vec3 dat; varying vec3 vC; uniform float uPxH,uGain;
         ${NOISE_GLSL}${ATMOS_GLSL}
         void main(){
           vec4 mv=modelViewMatrix*vec4(position,1.); vec3 wp=(modelMatrix*vec4(position,1.)).xyz;
-          gl_Position=projectionMatrix*mv;
+          gl_Position=projectionMatrix*vec4(mv.xyz*(1.-min(dat.z/max(length(mv.xyz),.1),.9)),1.);
           float s=dat.x*projectionMatrix[1][1]*uPxH*.5/max(-mv.z,.1);
           float k=min(s/2.2,1.); gl_PointSize=clamp(s,2.2,480.);
           vec3 ins; vC=color*uGain*fogExt(wp,ins)*k*mix(.45,1.,uNight);

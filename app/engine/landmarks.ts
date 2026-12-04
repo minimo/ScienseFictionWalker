@@ -81,7 +81,7 @@ export function makeTerminal(glow: GlowField) {
   for (const p of shell) k.put(cream, p.m.clone().multiply(M4(0, 0.5, -0.1, 1, 1, 0.2)))
   const under = simpleMat(0xb7b2a4, 0.8)
   under.side = THREE.DoubleSide
-  g.add(new THREE.Mesh(lid(ring, Y + H), under))
+  g.add(new THREE.Mesh(lid(ring, Y + H - 0.06), under)) // 上に載る棟の底面と重ならないよう少し下げる（重なると天井がちらつく）
   g.add(parts(new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), townMaterial(true), glass))
 
   // 中央棟: 一段高い平屋根。緑の防水と立ち上がり
@@ -115,7 +115,7 @@ export function makeTerminal(glow: GlowField) {
   board(g, name, P.M(0, Y + 5.1, 7.56, 13, 1.1, 1))
   board(g, name, M(C.u, Y + H + 1.2, C.v - C.d / 2 - 0.05, 17, 1.5, 1, Math.PI))
   for (let q = 0; q < 5; q++) { const [x, z] = P.at(-14 + q * 7, 2); glow.add(x, Y + 4.3, z, 0xffe6c0, 5, 1) }
-  for (let z = -18; z > -58; z -= 10) glow.add(PIER.x, Y + H - 0.4, z, 0xffe0b0, 6, 1.2)
+  for (let z = -18; z > -58; z -= 10) glow.add(PIER.x, Y + H - 0.4, z, 0xffe0b0, 6, 1.2, 0, 3)
   // 前庭の青い街灯
   for (const u of [-58, -38, 34, 54]) { k.put(blue, P.M(u, Y + 3.4, 5, 0.22, 6.8, 0.22)); k.put(white, P.M(u, Y + 6.85, 5, 0.9, 0.16, 0.9)); const [x, z] = P.at(u, 5); glow.add(x, Y + 6.7, z, 0xfff0d8, 7, 1.3); addCollider(x, z, 0.3, 0.3) }
 

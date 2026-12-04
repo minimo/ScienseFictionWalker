@@ -333,7 +333,7 @@ export class Ticker {
   }
 }
 
-/** 展望ドームを持つ船は、ドーム以外の部品を HULL_LAYER に移す（ドームの中にいる間はカメラから外す） */
+/** 展望室を持つ船は、展望室以外の部品（と、外からだけ見せる部屋の部品 userData.hide）を HULL_LAYER に移す（展望室の中にいる間はカメラから外す） */
 export function hullLayer(s: Ship) {
-  for (const o of s.group.children) if (!o.userData.room) o.traverse(c => c.layers.set(HULL_LAYER))
+  for (const o of s.group.children) if (!o.userData.room || o.userData.hide) o.traverse(c => c.layers.set(HULL_LAYER))
 }

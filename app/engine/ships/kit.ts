@@ -219,6 +219,8 @@ export class Ship {
     }
   }
   /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無 */
+  /** 連絡艇が乗り入れる格納庫（船の座標）。stop は艇の着く甲板の中心、ends は扉までの |z|、door は降りた人が立つ位置。open(0〜1) で扉を開く */
+  hangar?: { name: string; stop: THREE.Vector3; ends: number; door: THREE.Vector3; open: (k: number) => void }
   lounge?: { name: string; spawn: THREE.Vector3; has: (p: THREE.Vector3) => boolean; shade: (on: boolean) => void; ticker: { update: (dt: number, stage: string) => void } }
   /** 船内の内装。直射光には船の自己影が掛かる（船体の中にあるので、ふだんは日が当たらない） */
   roomMat(color: number, rough = 0.7, metal = 0, pattern = '') {

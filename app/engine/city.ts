@@ -4,7 +4,7 @@ import { patch, type GlowField } from './atmosphere'
 import { cullers } from './lod'
 import { barkMaterial, coconuts, leafMaterial, palmCrown, treeModels } from './plants'
 import { onStrip, roadGap, type Lamp } from './roads'
-import { addCollider, berthGap, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
+import { addCollider, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
 
 export const simpleMat = (color: number, rough = 0.8, metal = 0, key = 'simple') =>
   patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }), { key, lamps: true })
@@ -226,7 +226,7 @@ export function makeStreetProps(glow: GlowField, lamps: Lamp[]) {
   }
   for (let i = 0; i < 72; i++) {
     const a = (i / 72) * 6.2832
-    if (Math.cos(a) > 0.985 || berthGap(PIER.x, PIER.padZ, a, 57)) continue
+    if (Math.cos(a) > 0.985) continue
     const x = PIER.x + Math.sin(a) * 57, z = PIER.padZ + Math.cos(a) * 57
     pr.push(M4(x, 4.55, z, 0.07, 1.1, 0.07), M4(x, 5.1, z, 5.05, 0.06, 0.06, a), M4(x, 4.6, z, 5.05, 0.06, 0.06, a))
     if (i % 4 === 0) { bol.push(M4(x * 0.998 + PIER.x * 0.002, 4.5, z, 0.18, 1, 0.18)); glow.add(x, 5, z, 0xa8d4ff, 4, 1) }

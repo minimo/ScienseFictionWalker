@@ -126,11 +126,13 @@ export function makeTerrain(focus: { x: number; z: number }[]) {
     let v = verts.get(k)
     if (v === undefined) {
       const x = X0 + i * U0, z = Z0 + j * U0, ds = z - shore(x)
-      // 市街の格子の下に沈める
-      const sink = x > TOWN.x0 + 110 && x < TOWN.x1 - 110 && ds > -190 && ds < TOWN.depth - 40
+      // 市街の格子の下に沈める。格子の縁の近くは、縁の外で地形が落ち込んで見えないよう少しだけ沈める
+      // （同じ高さで重ねると、どちらが手前か決まらず、見回すたびに床全体の明るさが入れ替わる）
+      const deep = x > TOWN.x0 + 110 && x < TOWN.x1 - 110 && ds > -190 && ds < TOWN.depth - 40
+      const under = x > TOWN.x0 - U0 && x < TOWN.x1 + U0 && ds > -270 && ds < TOWN.depth + U0
       v = pos.length / 3
       verts.set(k, v)
-      pos.push(x, height(x, z) - (sink ? 7 : 0), z)
+      pos.push(x, height(x, z) - (deep ? 7 : under ? 0.12 : 0), z)
     }
     return v
   }

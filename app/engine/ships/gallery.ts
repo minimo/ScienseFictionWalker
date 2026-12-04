@@ -81,11 +81,15 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   // 船首の半円の展望バルコニー（u < -END、θ: x = sinθ, z = cosθ で -X は π〜2π）
   const yb = level(4)
   mesh(new THREE.CylinderGeometry(HW, HW, 0.6, 72, 1, false, Math.PI, Math.PI).translate(-END, yb - 0.3, 0), stone)
-  mesh(new THREE.CylinderGeometry(HW - 0.05, HW - 0.05, 1.05, 72, 1, true, Math.PI, Math.PI).translate(-END, yb + 0.525, 0), glass, false).renderOrder = 4
-  for (let i = 0; i < 24; i++) {
-    const t0 = Math.PI + (Math.PI * i) / 24, t1 = Math.PI + (Math.PI * (i + 1)) / 24, tm = (t0 + t1) / 2, r = HW - 0.05
-    B(steel, -END + Math.sin(tm) * r, yb + 1.08, Math.cos(tm) * r, 0.1, 0.08, r * (t1 - t0) + 0.02, tm + Math.PI / 2)
-    B(steel, -END + Math.sin(t0) * r, yb + 0.525, Math.cos(t0) * r, 0.06, 1.05, 0.06, 0, cyl)
+  // 手すりは先端（θ = 3π/2）を格納庫へ渡る橋の幅だけ空ける
+  const BW = 6, bg = BW / 2 / (HW - 0.05), tip = Math.PI * 1.5
+  for (const [a0, a1] of [[Math.PI, tip - bg], [tip + bg, Math.PI * 2]] as const) {
+    mesh(new THREE.CylinderGeometry(HW - 0.05, HW - 0.05, 1.05, 36, 1, true, a0, a1 - a0).translate(-END, yb + 0.525, 0), glass, false).renderOrder = 4
+    for (let i = 0; i < 12; i++) {
+      const t0 = a0 + ((a1 - a0) * i) / 12, t1 = a0 + ((a1 - a0) * (i + 1)) / 12, tm = (t0 + t1) / 2, r = HW - 0.05
+      B(steel, -END + Math.sin(tm) * r, yb + 1.08, Math.cos(tm) * r, 0.1, 0.08, r * (t1 - t0) + 0.02, tm + Math.PI / 2)
+      B(steel, -END + Math.sin(t0) * r, yb + 0.525, Math.cos(t0) * r, 0.06, 1.05, 0.06, 0, cyl)
+    }
   }
   mesh(new THREE.TorusGeometry(HW - 0.3, 0.06, 6, 72, Math.PI).rotateX(Math.PI / 2).rotateY(-Math.PI / 2).translate(-END, yb - 0.62, 0), amber, false)
 
@@ -213,7 +217,59 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
       patch(new THREE.MeshBasicMaterial({ map: textTexture('客室区画　CABINS', 1280, 184, '#14171c', '#ffd9a8', 108), color: new THREE.Color(1.5, 1.5, 1.5) }), { key: 'sign' })))
   }
 
-  parts.push(...k.build())
+  // ---- 船首側の格納庫: 船を横切る筒。両舷の扉が開閉し、連絡艇は北（-Z）の扉から入って中央の甲板に降り、南の扉から出る ----
+  // 壁・天井・扉は外から見たときのもの。中にいる間は船体と同じく描かない（内面はディスプレイという設定）
+  const HX0 = -360, HX1 = -297, HZ = 268, HY = 38, hc = (HX0 + HX1) / 2, fy = yb
+  const wallH = s.roomMat(0x8d939c, 0.55, 0.4, '{ vec2 q=vOP.zy*uS; vec2 f=abs(fract(q/vec2(9.,6.))-.5); diffuseColor.rgb*=(.8+.2*vn(q*.3))*(1.-.3*smoothstep(.46,.5,max(f.x,f.y))); }')
+  const doorM = s.roomMat(0xd2ccc6, 0.45, 0.3, '{ vec2 q=vOP.xy*uS; diffuseColor.rgb*=.85+.15*step(.5,fract(q.y/3.)); }'), lightH = glowMat(0xdfe8ff, 2.6)
+  const hide = new Set<THREE.Material>([wallH, lightH])
+  B(dark, hc, fy - 0.4, 0, HX1 - HX0, 0.8, 2 * HZ) // 着艇甲板
+  B(inlay, hc, fy + 0.005, 0, 14, 0.01, 2 * HZ - 4) // 艇の通り道
+  mesh(new THREE.RingGeometry(13, 13.4, 64).rotateX(-Math.PI / 2).translate(hc, fy + 0.02, 0), amber, false)
+  for (let z = -HZ + 10; z <= HZ - 10; z += 20) for (const du of [-9, 9]) B(blue, hc + du, fy + 0.03, z, 0.5, 0.04, 2.4)
+  // 甲板の縁の手すり（船尾側は橋の口を空ける）
+  for (const [u, sg] of [[HX0 + 0.3, -1], [HX1 - 0.3, 1]] as const) {
+    const spans: [number, number][] = sg > 0 ? [[-HZ + 2, -BW / 2], [BW / 2, HZ - 2]] : [[-HZ + 2, HZ - 2]]
+    for (const [z0, z1] of spans) {
+      const L2 = z1 - z0, zc = (z0 + z1) / 2
+      mesh(new THREE.BoxGeometry(0.04, 1.05, L2).translate(u, fy + 0.525, zc), glass, false).renderOrder = 4
+      B(steel, u, fy + 1.08, zc, 0.1, 0.08, L2)
+      for (let z = z0; z <= z1; z += 3) B(steel, u, fy + 0.525, z, 0.06, 1.05, 0.06, 0, cyl)
+    }
+  }
+  // 壁と天井。船尾側の壁は橋の口を空ける
+  const H = HY - fy
+  B(wallH, HX0 - 0.5, fy + H / 2, 0, 1, H, 2 * HZ)
+  for (const sg of [-1, 1]) B(wallH, HX1 + 0.5, fy + H / 2, sg * (HZ + BW / 2 + 0.5) / 2, 1, H, HZ - BW / 2 - 0.5)
+  B(wallH, HX1 + 0.5, fy + 4.5 + (H - 4.5) / 2, 0, 1, H - 4.5, BW + 1.2)
+  B(dark, HX1 + 0.5, fy - 0.4, 0, 1.4, 0.8, BW + 1.2) // 橋の口の敷居
+  B(wallH, hc, HY + 0.5, 0, HX1 - HX0 + 2, 1, 2 * HZ)
+  for (const du of [-20, 0, 20]) B(lightH, hc + du, HY - 0.1, 0, 1, 0.12, 2 * HZ - 12)
+  // 扉: 両舷に 2 枚ずつ。左右へ滑って開く（開き具合は連絡艇が近づくと Tenders が決める）
+  const leaves: { o: THREE.Mesh; sg: number }[] = []
+  for (const zs of [-1, 1]) for (const sg of [-1, 1]) {
+    const w = (HX1 - HX0) / 2 + 0.6, o = new THREE.Mesh(new THREE.BoxGeometry(w, H + 0.6, 1.4).translate(hc + sg * w / 2, fy + H / 2, zs * (HZ + 0.9)), doorM)
+    o.castShadow = o.receiveShadow = true
+    o.userData.hide = true
+    parts.push(o); leaves.push({ o, sg })
+  }
+  // 甲板から展望バルコニーへ渡る橋（床・桁・ガラスの手すり・足もとの灯り）
+  {
+    const u0 = HX1 + 1, u1 = -END - HW + 0.4, L2 = u1 - u0, uc = (u0 + u1) / 2
+    B(stone, uc, fy - 0.25, 0, L2, 0.5, BW)
+    B(dark, uc, fy - 1.0, 0, L2 + 2, 1.0, 1.6)
+    for (const sg of [-1, 1]) {
+      mesh(new THREE.PlaneGeometry(L2, 1.05).translate(uc, fy + 0.525, sg * BW / 2), glass, false).renderOrder = 4
+      B(steel, uc, fy + 1.08, sg * BW / 2, L2, 0.08, 0.1)
+      B(warm, uc, fy + 0.03, sg * (BW / 2 - 0.2), L2, 0.03, 0.06)
+      B(amber, uc, fy - 0.5, sg * (BW / 2 + 0.01), L2, 0.06, 0.03)
+      for (let u = u0; u <= u1; u += 2.5) B(steel, u, fy + 0.525, sg * BW / 2, 0.06, 1.05, 0.06, 0, cyl)
+    }
+  }
+  // 甲板で艇を待つ人
+  for (const [du, z, f] of [[12, 5, -0.4], [13, 6.2, 2.6], [20, -4, -1.6], [24, 2, 1.2]] as const) stand.push(M4(hc + du, fy, z, 1, 0.92 + rnd() * 0.1, 1, f))
+
+  for (const o of k.build()) { if (hide.has((o as THREE.Mesh).material as THREE.Material)) o.userData.hide = true; parts.push(o) }
 
   // ---- 乗客: 手すりで外を眺める人、写真を撮る人、テラスで話す人、階段を行く人 ----
   for (const [u0, u1, y] of [...merged, [-END - 14, -END + 0.5, yb] as [number, number, number]]) {
@@ -230,6 +286,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   // 船首のバルコニーで外を見る人
   for (let i = 0; i < 9; i++) {
     const t = Math.PI + (Math.PI * (i + 0.5 + (rnd() - 0.5) * 0.4)) / 9, r = HW - 1.2
+    if (Math.abs(t - tip) < 0.3) continue
     ;(i % 3 === 1 ? photo : stand).push(M4(-END + Math.sin(t) * r, yb, Math.cos(t) * r, 1, 0.92 + rnd() * 0.1, 1, t + (rnd() - 0.5) * 0.4))
   }
   // 出入口の前で待つ人
@@ -261,9 +318,18 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
     [-1, 1].flatMap(sz => [strip(sz, -TH / 2 - 0.14, -TH / 2, TR), strip(sz, TH / 2, TH / 2 + 0.14, TR)]))
 
   // 船体の中なので日は差さない。筒を覆う箱の殻で影だけ落とす
-  parts.push(shellOf(new THREE.BoxGeometry(372, 96, 66).translate(0, -5, 0)))
+  parts.push(shellOf(new THREE.BoxGeometry(372, 96, 66).translate(0, -5, 0)), shellOf(new THREE.BoxGeometry(220, 76, 2 * HZ + 12).translate((HX0 - 6 - END - HW) / 2, 4, 0)))
   mountRoom(s, parts, {
     c: room.c, spawn: new THREE.Vector3(-4, 0.05, 0), ticker, name: 'グランドギャラリー',
-    has: q => Math.abs(q.x) < 186 && Math.abs(q.z) < 33 && q.y > -53 && q.y < 43,
+    has: q => (Math.abs(q.x) < 186 && Math.abs(q.z) < 33 && q.y > -53 && q.y < 43) || (q.x > HX0 - 6 && q.x < -150 && Math.abs(q.z) < HZ + 6 && q.y > -34 && q.y < HY + 6),
   })
+  // 連絡艇が着く場所（船の座標）と、扉の開閉
+  const S = s.scale, c0 = new THREE.Vector3(...room.c)
+  s.hangar = {
+    name: `${s.name} 格納庫`,
+    stop: new THREE.Vector3(hc, fy, 7.6).divideScalar(S).add(c0),
+    ends: (HZ + 2) / S,
+    door: new THREE.Vector3(HX1 - 2, fy, BW).divideScalar(S).add(c0),
+    open: (k) => { for (const { o, sg } of leaves) o.position.x = (sg * k * ((HX1 - HX0) / 2 + 1)) / S },
+  }
 }

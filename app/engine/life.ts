@@ -6,7 +6,7 @@ import { CARS, carMaterial, makeCar } from './cars'
 import { cullers } from './lod'
 import { Crowd } from './people'
 import { Mover, parkingSpots } from './roads'
-import { CROWD, FLOATS, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
+import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
 
 export class Life {
@@ -54,7 +54,6 @@ export class Life {
     for (let i = 0; i < 40; i++) { const x = -420 + r() * 900; put(x, shore(x) + 1.3, Math.PI + (r() - 0.5) * 0.6, r() < 0.4) }
     for (let i = 0; i < 34; i++) { const x = -400 + r() * 850; put(x, shore(x) - 12 - r() * 30, Math.PI + (r() - 0.5) * 2, r() < 0.2) }
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
-    for (const f of FLOATS) for (let i = 0; i < 18; i++) { const a = r() * 6.28, q = 20 + r() * (f.r - 26); put(f.x + Math.cos(a) * q, f.z + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
     for (const q of CROWD) put(q.x, q.z, q.a, false)
     this.group.add(new Crowd('stand', stand).group, new Crowd('photo', photo).group)
     this.group.add(instanced(new THREE.BoxGeometry(0.168, 0.093, 0.01).translate(0, 1.635, 0.396), simpleMat(0x101114, 0.4), phones)) // スマホの背面

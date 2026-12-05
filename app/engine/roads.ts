@@ -152,7 +152,7 @@ export class Mover {
   x = 0; z = 0; /** 進行方位（+Z から +X へ） */ a = 0
   private s: number; private t: number; private d: 1 | -1
   /** off: 進行方向の左への偏り */
-  constructor(private r: () => number, private net: 'car' | 'walk', private v: number, private off: (s: Seg) => number, center: { x: number; z: number; r: number }) {
+  constructor(private r: () => number, private net: 'car' | 'walk', readonly v: number, private off: (s: Seg) => number, center: { x: number; z: number; r: number }) {
     const ok = nets[net]
     let k = 0
     for (let i = 0; i < 4000; i++) {

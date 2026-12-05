@@ -17,8 +17,8 @@ const BASE = '/people/'
  */
 const BY_LOOK: { file: string; sex: 'm' | 'f' }[][] = [
   ['06', '08', '09', '11', '12', '14', '16'].map(n => ({ file: 'Male_Adult_' + n, sex: 'm' as const })),
-  ['02', '15'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
-  [{ file: 'Male_Adult_01', sex: 'm' }],
+  ['02', '11', '15'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
+  [{ file: 'Male_Adult_01', sex: 'm' }, { file: 'Female_Adult_12', sex: 'f' }],
   ['01', '03', '08', '13', '17'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
 ]
 /** PALETTE と同じ並び */
@@ -30,6 +30,8 @@ const IN = 40, OUT = 45
 const MAX = 48
 /** これより遠い人物は影を落とさず、動きの計算も 1 コマおきにする */
 const SHADOW = 24, HALF = 18
+/** この範囲に同じ人物を 2 人置かない */
+const NEAR = 14
 
 /** 撮影中の人が両手で持つスマホ（背面と、顔の側の光る画面） */
 const PHONE = [
@@ -37,9 +39,21 @@ const PHONE = [
   [new THREE.BoxGeometry(0.142, 0.068, 0.003).translate(0, 0, -0.002), glowMat(0xcfe4ff, 2.2)],
 ] as const
 
-/** 立っている人の動き（人ごとに決まる）。指さしは Rocketbox にないので入れていない */
-const STAND = ['idle', 'idle', 'idle2', 'look', 'look', 'talk', 'listen'] as const
-type Clip = 'walk' | typeof STAND[number]
+/** 立っている人の動き（人ごとに決まる）。指さしは Rocketbox にないので、待つ動きに腕の向きを計算で足す */
+const STAND = ['idle', 'idle', 'idle2', 'look', 'look', 'talk', 'listen', 'point'] as const
+/** 歩き方（ふつう・ゆっくり・ぶらぶら）。人の歩く速さに近いものから人ごとに選ぶ */
+const WALKS = ['walk', 'slow', 'stroll'] as const
+type Walk = typeof WALKS[number]
+type Clip = Walk | Exclude<typeof STAND[number], 'point'>
+
+/** 撮影中の人のスマホの画面のにじみ（人形の群れの光の点と同じくらい） */
+const SHINE = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64
+  const x = c.getContext('2d')!, g = x.createRadialGradient(32, 32, 0, 32, 32, 32)
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.25, 'rgba(255,255,255,0.25)'); g.addColorStop(1, 'rgba(255,255,255,0)')
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64)
+  return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), color: 0xcfe4ff, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })
+})()
 
 /** 差し替えの候補になる人。p と a は持ち主（Life）が毎フレーム更新する */
 export interface Person {
@@ -50,6 +64,8 @@ export interface Person {
   /** 世界座標での向き。乗り物の中の人はこちらを使う（a より優先） */
   q?: THREE.Quaternion
   s: number
+  /** 歩く人のふだんの速さ（m/s）。歩き方を選ぶのに使う */
+  speed?: number
   /** 部屋の明るさに合わせた人形の環境光の強さ（1 = 屋外） */
   env?: number
   /** 乗り物の中の人: p・q・s を読み直す（now: 行列も今のフレームに合わせる）。見えていなければ false */
@@ -62,7 +78,7 @@ export interface Person {
   hide: (on: boolean) => void
 }
 
-interface Kind { file: string; scene: THREE.Object3D; clips: Record<Clip, THREE.AnimationClip>; speed: number }
+interface Kind { file: string; scene: THREE.Object3D; clips: Record<Clip, THREE.AnimationClip>; speed: Record<Walk, number> }
 
 /** 船の部屋などに据え置いた人を、差し替えの候補にする */
 function seat(t: Seat): Person {
@@ -117,6 +133,16 @@ class Actor {
   private meshes: THREE.Mesh[] = []
   private arms: THREE.Object3D[][] = []
   private head: THREE.Object3D
+  private eyes: THREE.Object3D[]
+  /** 視点やすれ違う人の方へ顔を向けている度合い（0〜1）と、見ている先 */
+  private gaze = 0
+  private seen = new THREE.Vector3()
+  /** 今の歩き方の、動きのデータでの歩く速さ */
+  private pace = 1
+  /** 指さす人: 指している度合い（0〜1）と、指さしの周期の時計 */
+  private pointing = false
+  private aim = 0
+  private clock = 0
   private phone = new THREE.Group()
   private last = new THREE.Vector3()
   private v = 0
@@ -129,7 +155,10 @@ class Actor {
     this.bases = this.meshes.map(o => o.material as THREE.Material)
     for (const s of ['L', 'R']) this.arms.push(['UpperArm', 'Forearm', 'Hand'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))
     this.head = m.getObjectByName('Bip01_Head')!
+    this.eyes = ['Bip01_REye', 'Bip01_LEye'].map(n => m.getObjectByName(n)!)
     for (const [g, mt] of PHONE) this.phone.add(new THREE.Mesh(g, mt))
+    const shine = new THREE.Sprite(SHINE); shine.scale.setScalar(0.17); shine.position.z = -0.03
+    this.phone.add(shine)
     this.root.add(m, this.phone)
     this.root.visible = false
     this.mixer = new THREE.AnimationMixer(m)
@@ -143,9 +172,19 @@ class Actor {
     this.root.visible = true
     this.last.copy(w.p)
     this.v = w.pose === 'walk' ? 1.2 : 0
-    // 立っている人は人ごとに、待つ・見回す・話す・聞くのどれかをする
-    const rest = this.mixer.clipAction(this.kind.clips[w.pose === 'stand' ? STAND[Math.floor(w.seed * 7919) % STAND.length]! : 'idle'])
+    // 歩き方: その人の速さに近い歩き方のうちから、人ごとに 1 つ
+    const K = this.kind, v = w.speed ?? 1.2, dv = WALKS.map(c => Math.abs(K.speed[c] * w.s - v)), best = Math.min(...dv)
+    const ok = WALKS.filter((_, i) => dv[i]! < best + 0.25), gait = ok[Math.floor(w.seed * 101) % ok.length]!
+    const walk = this.mixer.clipAction(K.clips[gait])
+    if (walk !== this.walk) { this.walk.stop(); this.walk = walk; walk.play() }
+    this.pace = K.speed[gait]
+    // 立っている人は人ごとに、待つ・見回す・話す・聞く・指さすのどれかをする。歩く人は立ち止まると待つか見回す
+    const act = w.pose === 'stand' ? STAND[Math.floor(w.seed * 7919) % STAND.length]! : w.pose === 'walk' && w.seed * 13 % 1 < 0.5 ? 'look' : 'idle'
+    this.pointing = act === 'point'
+    this.aim = 0; this.clock = w.seed * 9
+    const rest = this.mixer.clipAction(K.clips[act === 'point' ? 'idle' : act])
     if (rest !== this.idle) { this.idle.stop(); this.idle = rest; rest.play() }
+    this.gaze = 0
     // 同じ動きでも人ごとに足の運びをずらす
     this.walk.time = (w.seed * 7.31) % this.walk.getClip().duration
     this.idle.time = (w.seed * 3.17) % this.idle.getClip().duration
@@ -160,8 +199,8 @@ class Actor {
     this.who = null
     this.root.visible = false
   }
-  /** dist: 視点からの距離。seen: 視界に入っているか */
-  pose(dt: number, dist: number, seen: boolean) {
+  /** dist: 視点からの距離。seen: 視界に入っているか。target: 顔を向ける先（視点か、すれ違う人の頭） */
+  pose(dt: number, dist: number, seen: boolean, target?: THREE.Vector3 | null) {
     const w = this.who!
     // 実際に前へ進んだ距離から歩く速さを求め、歩幅が地面と合うように動きの速さを合わせる。
     // 曲がり角で道の端へ寄り直す横方向のずれは数えない
@@ -177,13 +216,50 @@ class Actor {
     if (sh !== this.shadow) { this.shadow = sh; for (const m of this.meshes) m.castShadow = sh }
     const k = THREE.MathUtils.smoothstep(this.v, 0.15, 0.5)
     this.walk.weight = k; this.idle.weight = 1 - k
-    this.walk.timeScale = THREE.MathUtils.clamp(this.v / (this.kind.speed * w.s), 0.5, 1.8)
+    this.walk.timeScale = THREE.MathUtils.clamp(this.v / (this.pace * w.s), 0.5, 1.8)
     this.root.position.copy(w.p)
     if (w.q) this.root.quaternion.copy(w.q); else this.root.rotation.set(0, w.a, 0)
     this.root.scale.setScalar(w.s)
+    const lag = this.lag
     this.mixer.update(this.lag)
     this.lag = 0
-    if (w.pose === 'photo') this.photo()
+    if (w.pose === 'photo') { this.photo(); return }
+    if (this.pointing) this.point(lag)
+    if (target !== undefined) this.glance(target, lag)
+  }
+  /**
+   * 顔を target（視点か、すれ違う人の頭）へ向ける。真後ろは振り向かない。
+   * 動きで決まった頭の向きに、世界の上下軸まわりの回転を足す
+   */
+  private glance(target: THREE.Vector3 | null, dt: number) {
+    if (target) this.seen.copy(target)
+    if (!target && this.gaze < 0.01) return
+    this.root.updateMatrixWorld(true)
+    const h = this.head.getWorldPosition(_v[0]!), e = this.eyes[0]!.getWorldPosition(_v[1]!).add(this.eyes[1]!.getWorldPosition(_v[2]!)).multiplyScalar(0.5), eye = this.seen
+    let d = Math.atan2(eye.x - h.x, eye.z - h.z) - Math.atan2(e.x - h.x, e.z - h.z)
+    d = Math.atan2(Math.sin(d), Math.cos(d))
+    const want = target && Math.abs(d) < 1.6 ? 1 : 0
+    this.gaze += (want - this.gaze) * (1 - Math.exp(-dt * 2.5))
+    if (this.gaze < 0.01) return
+    const pw = this.head.parent!.getWorldQuaternion(_q[1]!), bw = this.head.getWorldQuaternion(_q[2]!)
+    const r = _q[0]!.setFromAxisAngle(_v[3]!.set(0, 1, 0), THREE.MathUtils.clamp(d, -1.1, 1.1) * this.gaze)
+    this.head.quaternion.copy(pw.invert().multiply(r.multiply(bw)))
+  }
+  /** 9 秒ごとに 3 秒ほど、右腕を伸ばして遠くを指さす（向きは人ごとに少しずつ違う） */
+  private point(dt: number) {
+    this.clock += dt
+    const ph = this.clock % 9, want = ph > 5 && ph < 8.2 ? 1 : 0
+    this.aim += (want - this.aim) * (1 - Math.exp(-dt * 3))
+    if (this.aim < 0.01) return
+    this.root.updateMatrixWorld(true)
+    // 体の右（ローカルの -X）にある方の腕
+    const arm = this.arms.find(a => this.root.worldToLocal(a[0]!.getWorldPosition(_v[3]!)).x < 0) ?? this.arms[1]!
+    const [up, lo, hand] = arm as [THREE.Object3D, THREE.Object3D, THREE.Object3D]
+    const yaw = (this.who!.seed * 57 % 1 - 0.5) * 1.2, S = up.getWorldPosition(new THREE.Vector3())
+    const dir = new THREE.Vector3(Math.sin(yaw) - 0.25, 0.3, Math.cos(yaw)).normalize().transformDirection(this.root.matrixWorld)
+    const T = hand.getWorldPosition(new THREE.Vector3()).lerp(S.clone().addScaledVector(dir, 1.2), this.aim)
+    const pole = this.root.localToWorld(new THREE.Vector3(-1, -0.4, -0.6)).sub(this.root.getWorldPosition(_v[4]!))
+    reach(up, lo, hand, T, pole)
   }
   /** スマホを両手で目の高さに構える。高さは人物ごとの頭の位置に合わせる */
   private photo() {
@@ -231,7 +307,7 @@ function fit(clip: THREE.AnimationClip, body: THREE.Object3D, clipRest: number, 
 
 /**
  * 人物の服の色を拾う: 骨組みの基本姿勢（両腕を横に広げた形）で、胸・太もも・足先・頭頂・手の頂点の
- * テクスチャの色の中央値を取る。返すのは 上着, 下衣, 靴, 髪, 肌 の線形の色
+ * テクスチャの色の中央値を取る。返すのは 上着, 下衣, 靴, 髪, 肌, 前腕 の線形の色
  */
 function swatch(scene: THREE.Object3D) {
   scene.updateMatrixWorld(true)
@@ -269,6 +345,7 @@ function swatch(scene: THREE.Object3D) {
     take(p => p.y < 0.035 * H), // 足先
     take(p => p.y > 0.975 * H), // 頭頂
     take(p => Math.abs(p.x) > 0.34 * H), // 手
+    take(p => Math.abs(p.x) > 0.2 * H && Math.abs(p.x) < 0.3 * H && p.y > 0.7 * H), // 前腕（長袖なら袖の色）
   ]
 }
 
@@ -320,19 +397,33 @@ export class Humans {
     const clip = (n: string) => { if (!clips.has(n)) clips.set(n, get('anim/' + n)); return clips.get(n)! }
     const rest = (o: THREE.Object3D) => o.getObjectByName('Bip01')!.position.y
     // 読み込めた人から順に使い始める
-    const names = ['walk', ...new Set(STAND)] as Clip[]
+    const names = [...WALKS, ...new Set(STAND.filter(s => s !== 'point'))] as Clip[]
     await Promise.all(AVATARS.map(async a => {
       const [g, ...cs] = await Promise.all([get(a.file), ...names.map(n => clip(a.sex + '_' + n))])
       dress(g.scene)
       const r = rest(g.scene)
-      const clips = {} as Record<Clip, THREE.AnimationClip>
-      let speed = 1
-      names.forEach((n, k) => { const f = fit(cs[k]!.animations[0]!, g.scene, rest(cs[k]!.scene), r, n === 'walk'); clips[n] = f.clip; if (n === 'walk') speed = f.speed })
+      const clips = {} as Record<Clip, THREE.AnimationClip>, speed = {} as Record<Walk, number>
+      names.forEach((n, k) => {
+        const moving = (WALKS as readonly string[]).includes(n), f = fit(cs[k]!.animations[0]!, g.scene, rest(cs[k]!.scene), r, moving)
+        clips[n] = f.clip
+        if (moving) speed[n as Walk] = f.speed
+      })
       this.kinds.set(a.file, { file: a.file, scene: g.scene, clips, speed })
-      swatch(g.scene).forEach((c, k) => PALETTE.col.value[AVATARS.indexOf(a) * 5 + k]!.set(c.r, c.g, c.b))
+      swatch(g.scene).forEach((c, k) => PALETTE.col.value[AVATARS.indexOf(a) * 6 + k]!.set(c.r, c.g, c.b))
     }))
     // 全員の色がそろってから、遠くの人形に同じ色を着せる
     PALETTE.on.value = 1
+  }
+
+  /**
+   * その人が着る人物。ふつうは遠くの人形と同じ色の人物だが、すぐ近くに同じ人物がいれば同じ型の別の人物にする
+   * （そっくりな人が並ばないように。差し替えの境目でだけ服の色が変わる）
+   */
+  private pick(w: Person) {
+    const g = BY_LOOK[w.look]!, k0 = paletteIndex(w.look, w.seed) - PALETTE.off.value.getComponent(w.look)
+    const near = new Set(this.actors.filter(a => a.who && a.who.p.distanceToSquared(w.p) < NEAR * NEAR).map(a => a.kind.file))
+    for (let j = 0; j < g.length; j++) { const f = g[(k0 + j) % g.length]!.file; if (!near.has(f)) return f }
+    return g[k0]!.file
   }
 
   /** 人物は必要になったときに作り、使い終わったものは同じ人物の次の人に回す */
@@ -355,6 +446,24 @@ export class Humans {
     return ac
   }
 
+  private head = new THREE.Vector3()
+  /**
+   * 顔を向ける先: 近く（7m 以内）を通る視点には 6 割の人が、すれ違う人（3.5m 以内の一番近い人）には半分の人が顔を向ける
+   */
+  private lookAt(ac: Actor, d: number, eye: THREE.Vector3) {
+    const w = ac.who!
+    if (d < 7 && d > 0.8 && w.seed * 31 % 1 < 0.6) return eye
+    if (w.seed * 17 % 1 >= 0.5) return null
+    let best: Person | null = null, bd = 3.5 * 3.5
+    for (const o of this.actors) {
+      const q = o.who
+      if (!q || q === w) continue
+      const dd = q.p.distanceToSquared(w.p)
+      if (dd < bd && dd > 0.09) { bd = dd; best = q }
+    }
+    return best ? this.head.copy(best.p).setY(best.p.y + 1.6 * best.s) : null
+  }
+
   update(dt: number, cam: THREE.Camera, folk: Person[]) {
     if (!this.kinds.size) return
     while (this.seats.length < SEATS.length) this.seats.push(seat(SEATS[this.seats.length]!))
@@ -371,7 +480,7 @@ export class Humans {
       const near = [...folk, ...seats].filter(w => !busy.has(w) && d2(w) < IN * IN).sort((a, b) => d2(a) - d2(b))
       for (const w of near) {
         if (n >= MAX) break
-        const ac = this.actor(AVATARS[paletteIndex(w.look, w.seed)]!.file)
+        const ac = this.actor(this.pick(w))
         if (!ac) continue
         ac.take(w); n++
       }
@@ -384,7 +493,7 @@ export class Humans {
       this.ball.center.set(w.p.x, w.p.y + 0.9, w.p.z)
       const d = Math.sqrt(d2(w))
       // 影を落とす距離の人は、本人が視界の外でも影が見えるので動かし続ける
-      ac.pose(dt, d, d < SHADOW || this.frustum.intersectsSphere(this.ball))
+      ac.pose(dt, d, d < SHADOW || this.frustum.intersectsSphere(this.ball), d < HALF ? this.lookAt(ac, d, eye) : undefined)
     }
   }
 }

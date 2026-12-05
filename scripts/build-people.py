@@ -4,6 +4,7 @@
   /Applications/Blender.app/Contents/MacOS/Blender -b --python scripts/build-people.py -- <Rocketbox> [出力先]
     <Rocketbox>  https://github.com/microsoft/Microsoft-Rocketbox の複製（Assets/ を含む）。MIT ライセンス
     出力先        省略時は public/people
+    3 番目に anim を付けると動きだけ作り直す
 
 人物は 1 体 1 ファイル（骨組み付き、動きなし）、動きは 1 本 1 ファイル（骨組みだけ）。
 Rocketbox は全員が同じ Biped の骨組みなので、動きは骨の名前で誰にでも当てられる。
@@ -20,12 +21,17 @@ TEX = 1024
 # 石垣の街に合う普段着の人を選ぶ（スーツや民族衣装は外す）
 AVATARS = [
     'Male_Adult_01', 'Male_Adult_06', 'Male_Adult_08', 'Male_Adult_09', 'Male_Adult_11', 'Male_Adult_12', 'Male_Adult_14', 'Male_Adult_16',
-    'Female_Adult_01', 'Female_Adult_02', 'Female_Adult_03', 'Female_Adult_08', 'Female_Adult_13', 'Female_Adult_15', 'Female_Adult_17',
+    'Female_Adult_01', 'Female_Adult_02', 'Female_Adult_03', 'Female_Adult_08', 'Female_Adult_11', 'Female_Adult_12', 'Female_Adult_13',
+    'Female_Adult_15', 'Female_Adult_17',
 ]
 # 出力名: (Rocketbox のファイル, 前へ進む動きなら True。進む分は読み込み側で取り除く)
 CLIPS = {
     'm_walk': ('all_animations_max_motextr_xy/m_walk_neutral_01', True),
     'f_walk': ('all_animations_max_motextr_xy/f_walk_neutral_01', True),
+    'm_slow': ('all_animations_max_motextr_xy/m_walk_slow_01', True),
+    'f_slow': ('all_animations_max_motextr_xy/f_walk_slow_01', True),
+    'm_stroll': ('all_animations_max_motextr_xy/m_walk_stroll_01', True),
+    'f_stroll': ('all_animations_max_motextr_xy/f_walk_stroll_01', True),
 }
 # 立っている人の動き（待つ・待つ 2・見回す・話す・聞く）
 for s in 'mf':
@@ -54,7 +60,8 @@ def export(path, anim, step=1):
 
 os.makedirs(os.path.join(OUT, 'anim'), exist_ok=True)
 
-for name in AVATARS:
+ONLY = argv[2] if len(argv) > 2 else ''  # 'anim' なら動きだけ作り直す
+for name in ([] if ONLY == 'anim' else AVATARS):
     fresh(os.path.join(ROOT, 'Assets', 'Avatars', 'Adults', name, 'Export', name + '.fbx'))
     for o in bpy.data.objects:
         if o.animation_data:

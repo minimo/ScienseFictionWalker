@@ -10,17 +10,30 @@ import { Mover, parkingSpots } from './roads'
 import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
 
+/**
+ * 歩く人のふるまい。lead: 連れ（この人の横に並んで歩く）, side: 連れからの横の間隔,
+ * stop: 立ち止まっている残り秒, next: 次に立ち止まるまでの秒, dodge: 視点をよけて横へずれている量
+ */
+interface Stroll { lead?: number; side?: number; stop?: number; next?: number; dodge?: number }
+/** 立ち止まるのは、近くで本物の人物に差し替わっている人だけ（遠くの人形は歩く動きしかないため） */
+const PAUSE_R = 36
+
 export class Life {
   group = new THREE.Group()
   glow = new GlowField()
-  private walkers: { x: number; off: number; v: number; s: number; pier?: boolean }[] = []
+  private walkers: ({ x: number; off: number; v: number; s: number; pier?: boolean } & Stroll)[] = []
   /** 実際の道路網を行き来する人と車 */
-  private folk: { m: Mover; s: number }[] = []
+  private folk: ({ m: Mover; s: number } & Stroll)[] = []
   private street: Mover[] = []
   private walk!: Crowd
   /** 近くに来た人を本物の人物に差し替える */
   humans = new Humans()
   private bodies: Person[] = []
+  /** 歩く人（walkers の後に folk）ごとの、よける前の足もと・道の向き・連れの番号 */
+  private strolls: Stroll[] = []
+  private base: THREE.Vector3[] = []
+  private heading: number[] = []
+  private mate: number[] = []
   /** 走る車ごとの車種と、その車種の中での番号 */
   private kinds: { t: number; i: number }[] = []
   private cc: ReturnType<typeof cullers.add>[][] = []
@@ -39,12 +52,22 @@ export class Life {
     for (let i = 0; i < 130; i++) { const v = 7 + r() * 5; this.street.push(new Mover(r, 'car', v, s => s.hw * 0.46, { x: -50, z: 600, r: 1400 })) }
     // アーケードの買い物客
     for (let i = 0; i < 26; i++) { const o = (r() - 0.5) * 2.4; this.folk.push({ m: new Mover(r, 'walk', 0.6 + r() * 0.5, s => (s.type > 5 ? o : s.hw + 0.8), { x: -95, z: 245, r: 70 }), s: 0.93 + r() * 0.13 }) }
+    // 連れ立って歩く人: 5 人に 1 人は前の人と並んで歩く
+    for (const list of [this.walkers, this.folk] as Stroll[][]) for (let i = 1; i < list.length; i++) if (i % 5 === 2 && list[i - 1]!.lead === undefined) { list[i]!.lead = i - 1; list[i]!.side = 0.62 }
+    for (let i = 0; i < this.walkers.length; i++) { const w = this.walkers[i]!; if (w.lead !== undefined) w.pier = this.walkers[w.lead]!.pier }
     const nw = this.walkers.length + this.folk.length
     this.walk = new Crowd('walk', Array.from({ length: nw }, () => new THREE.Matrix4()), { moving: true })
     this.group.add(this.walk.group, this.humans.group)
+    this.strolls = [...this.walkers, ...this.folk]
+    this.strolls.forEach((w, i) => {
+      const o = i < this.walkers.length ? 0 : this.walkers.length
+      if (w.lead !== undefined) { this.mate[i] = o + w.lead; this.mate[o + w.lead] = i }
+    })
     for (let i = 0; i < nw; i++) {
-      const s = i < this.walkers.length ? this.walkers[i]!.s : this.folk[i - this.walkers.length]!.s
-      this.bodies.push({ p: new THREE.Vector3(), a: 0, s, pose: 'walk', look: lookOf(i), seed: seedOf(i), hide: on => this.walk.hide(i, on) })
+      const W = this.walkers[i], F = this.folk[i - this.walkers.length], s = W ? W.s : F!.s
+      const speed = W ? Math.abs((W.lead !== undefined ? this.walkers[W.lead]! : W).v) : (F!.lead !== undefined ? this.folk[F!.lead]! : F!).m.v
+      this.base.push(new THREE.Vector3()); this.heading.push(0)
+      this.bodies.push({ p: new THREE.Vector3(), a: 0, s, speed, pose: 'walk', look: lookOf(i), seed: seedOf(i), hide: on => this.walk.hide(i, on) })
     }
     // 見物人
     const stand: THREE.Matrix4[] = [], standAt: { x: number; y: number; z: number; a: number; s: number }[] = [], photoAt: (typeof standAt[0] & { g: number })[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
@@ -129,28 +152,76 @@ export class Life {
     })
   }
 
+  /** 立ち止まっていれば true。ときどき（視点の近くにいるときだけ）数秒立ち止まって辺りを見る */
+  private pause(w: Stroll, dt: number, close: boolean) {
+    if ((w.stop ?? 0) > 0) { w.stop! -= dt; return true }
+    w.next = (w.next ?? 10 + Math.random() * 40) - dt
+    if (w.next < 0) {
+      if (close) { w.stop = 3 + Math.random() * 6; w.next = 25 + Math.random() * 50 } else w.next = 5 + Math.random() * 30
+    }
+    return false
+  }
+  /**
+   * よける量の目標（進む向きの左が +）。視点（自分）や近くの歩行者が行く手にいれば横へずれる。
+   * 相手が少しでも左にいれば右へ、そうでなければ左へよける（向かい合う 2 人は互いに左へよけてすれ違う）
+   */
+  private avoid(i: number, eye: THREE.Vector3 | undefined, near: number[]) {
+    const B = this.base[i]!, h = this.heading[i]!, fx = Math.sin(h), fz = Math.cos(h)
+    let want = 0
+    const push = (x: number, y: number, z: number, r: number) => {
+      if (Math.abs(y - B.y) > 2) return
+      const rx = x - B.x, rz = z - B.z, ahead = rx * fx + rz * fz, side = rx * fz - rz * fx
+      if (ahead < -0.5 || ahead > 5 || Math.abs(side) > r) return
+      const v = side > 0.2 ? -(r - side) : r - Math.abs(side)
+      if (Math.abs(v) > Math.abs(want)) want = v
+    }
+    if (eye) push(eye.x, eye.y - 1.6, eye.z, 1.4)
+    for (const j of near) if (j !== i && j !== this.mate[i]) { const o = this.base[j]!; push(o.x, o.y, o.z, 0.9) }
+    return want
+  }
+
   update(t: number, dt: number, cam?: THREE.Camera) {
     const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3()
+    const eye = cam?.position, close = (x: number, z: number) => !!eye && (x - eye.x) ** 2 + (z - eye.z) ** 2 < PAUSE_R * PAUSE_R
+    const n = this.walkers.length
+    // 1) 道のりを進め、よける前の足もとと道の向きを決める
     this.walkers.forEach((w, i) => {
-      w.x += w.v * dt
+      const L = w.lead !== undefined ? this.walkers[w.lead]! : null
+      if (L) { w.x = L.x; w.v = L.v } else if (!this.pause(w, dt, close(w.pier ? PIER.x + w.off : w.x, w.pier ? w.x : shore(w.x) + w.off))) w.x += w.v * dt
+      const off = w.off + (L ? L.off - w.off + w.side! : 0)
       if (w.pier) {
         if (w.x < PIER.z1 - 15 || w.x > -64) { w.v *= -1; w.x = Math.min(-64, Math.max(PIER.z1 - 15, w.x)) }
-        p.set(PIER.x + w.off, 4, w.x)
-        this.bodies[i]!.a = w.v > 0 ? 0 : Math.PI
+        this.base[i]!.set(PIER.x + off, 4, w.x)
+        this.heading[i] = w.v > 0 ? 0 : Math.PI
       } else {
         if (w.x < -520 || w.x > 860) { w.v *= -1; w.x = Math.min(860, Math.max(-520, w.x)) }
-        const z = shore(w.x) + w.off
-        p.set(w.x, walkHeight(w.x, z), z)
-        this.bodies[i]!.a = (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x))
+        const z = shore(w.x) + off
+        this.base[i]!.set(w.x, walkHeight(w.x, z), z)
+        this.heading[i] = (w.v > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(shoreSlope(w.x))
       }
-      this.bodies[i]!.p.copy(p)
-      this.walk.set(i, m.compose(p, q.setFromAxisAngle(up, this.bodies[i]!.a), sc.set(w.s, w.s, w.s)))
     })
-
-    this.folk.forEach(({ m: w, s }, i) => {
-      w.step(dt)
-      this.walk.set(this.walkers.length + i, m.compose(p.set(w.x, walkHeight(w.x, w.z), w.z), q.setFromAxisAngle(up, w.a), sc.set(s, s, s)))
-      const b = this.bodies[this.walkers.length + i]!; b.p.copy(p); b.a = w.a
+    this.folk.forEach((f, i) => {
+      // 連れのいる人は、連れの道のりをそのまま並んで歩く
+      const L = f.lead !== undefined ? this.folk[f.lead]! : null, w = L ? L.m : f.m
+      if (!L && !this.pause(f, dt, close(w.x, w.z))) w.step(dt)
+      const sd = L ? f.side! : 0, x = w.x + Math.cos(w.a) * sd, z = w.z - Math.sin(w.a) * sd
+      this.base[n + i]!.set(x, walkHeight(x, z), z)
+      this.heading[n + i] = w.a
+    })
+    // 2) 視点の近くの人だけ、互いによけ合う（遠くは人形なので見分けられない）
+    const near: number[] = []
+    if (eye) this.base.forEach((b, i) => { if ((b.x - eye.x) ** 2 + (b.z - eye.z) ** 2 < 45 * 45) near.push(i) })
+    const nearSet = new Set(near)
+    // 3) よけて、実際に進んだ向きを体の向きにする（曲がり角や、よけるときに体が横滑りしない）
+    this.strolls.forEach((w, i) => {
+      const want = nearSet.has(i) ? this.avoid(i, eye, near) : 0, h = this.heading[i]!
+      w.dodge = (w.dodge ?? 0) + (want - (w.dodge ?? 0)) * (1 - Math.exp(-dt * 4))
+      p.copy(this.base[i]!); p.x += Math.cos(h) * w.dodge; p.z -= Math.sin(h) * w.dodge
+      const b = this.bodies[i]!, dx = p.x - b.p.x, dz = p.z - b.p.z
+      if (b.p.lengthSq() === 0) b.a = h
+      else if (dx * dx + dz * dz > 1e-6) { const d = Math.atan2(dx, dz) - b.a; b.a += Math.atan2(Math.sin(d), Math.cos(d)) * (1 - Math.exp(-dt * 6)) }
+      b.p.copy(p)
+      this.walk.set(i, m.compose(p, q.setFromAxisAngle(up, b.a), sc.set(b.s, b.s, b.s)))
     })
     if (cam) this.humans.update(dt, cam, this.bodies)
 

@@ -245,6 +245,20 @@ export class Ship {
   beams: { x: number; y: number; z: number; y2: number; r: number }[] = []
   /** 反射では省略する小物 */
   small: THREE.Object3D[] = []
+  /**
+   * 船内の部屋の部品（外から見える userData.hide・outside を除く）。船体に囲まれて外からは見えないので、乗っている間か、
+   * 格納庫の扉が開いていて近くにいる間だけ描く（showRooms）。userData.managed の部品は表示を別の仕組み（電光掲示板・乗船口の出し入れ）が決める
+   */
+  rooms: THREE.Object3D[] = []
+  /** 格納庫の扉の開き具合 0〜1（Tenders が書く） */
+  hangarOpen = 0
+  private roomsOn = true
+  showRooms(on: boolean) {
+    if (on === this.roomsOn && on) return
+    this.roomsOn = on
+    // 隠すのは毎回（掲示板などが表示を戻すため）。出すときは自前で表示を決める部品だけ戻す
+    for (const o of this.rooms) if (!on) o.visible = false; else if (!o.userData.managed) o.visible = true
+  }
   halos: [V3, number, number, number, number, Tag][] = []
   // ---- 出航する船だけの仕組み ----
   /** 脚の格納・機関の出力・噴流を持つ船か */
@@ -942,8 +956,10 @@ export class Ship {
     this.su.uRev.value = r.capabilities.reversedDepthBuffer ? 1 : 0
     const sc = new THREE.Scene(), parent = this.group.parent
     sc.overrideMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
-    const vis = this.additive.map(o => o.visible)
+    const vis = this.additive.map(o => o.visible), rv = this.rooms.map(o => o.visible)
     this.additive.forEach(o => (o.visible = false))
+    // 船内の部屋は描いていない間も、焼く影には入れる（乗ったときに影が変わらないように）
+    this.rooms.forEach(o => (o.visible ||= !o.userData.ticker))
     // 影は停泊時の形で焼くので、格納中の脚は外す
     this.rigMeshes.forEach(o => (o.visible = !o.userData.leg || this.fold < 0.5))
     sc.add(this.group)
@@ -951,6 +967,7 @@ export class Ship {
     r.setRenderTarget(rt); r.clear(); r.render(sc, cam); r.setRenderTarget(null)
     parent?.add(this.group)
     this.additive.forEach((o, i) => (o.visible = vis[i]!))
+    this.rooms.forEach((o, i) => (o.visible = rv[i]!))
     this.rigMeshes.forEach(o => (o.visible = true))
     this.su.uShMap.value = rt.depthTexture
     this.su.uShBias.value = (16 * this.scale) / (R * 4)

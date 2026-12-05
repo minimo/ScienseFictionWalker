@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js'
 import { GlowField, PRESETS, U, makeNoiseTexture, makeSky, setPreset } from './atmosphere'
 import { Ambience } from './audio'
 import { makeBuildings } from './buildings'
@@ -26,6 +27,8 @@ import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, fieldGap, height, inT
 
 /** 影の中心を求める作業用 */
 const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
+/** 格納庫の位置を求める作業用 */
+const HANGAR_AT = new THREE.Vector3()
 
 export interface View { name: string; sub: string; x: number; z: number; yaw: number; pitch: number; fov: number; preset: string; tram?: boolean; /** 上空の視点の高度 */ alt?: number; /** 数字キーのない視点（?view=11 以降）。草木の密度には影響させない */ extra?: boolean }
 // yaw: 0 で -Z（南）方向、正で左（東）。π で北
@@ -99,6 +102,7 @@ export class Engine {
   composer!: EffectComposer
   bloom!: UnrealBloomPass
   final!: ShaderPass
+  fxaa!: ShaderPass
   sun = new THREE.DirectionalLight(0xffffff, 1)
   refl = new PlanarReflection()
   fleet!: Fleet; life!: Life; tram!: Tram; tenders!: Tenders; water!: THREE.Mesh
@@ -187,7 +191,7 @@ export class Engine {
     this.tram = new Tram()
     this.tenders = new Tenders(this.fleet)
     s.add(this.life.group, this.tram.group, this.tenders.group, glow.build())
-    this.refl.hidden.push(this.water, grass, houses, details, airport, ...this.fleet.small())
+    this.refl.hidden.push(this.water, grass, houses, details, airport, ...this.fleet.small(), ...this.tenders.cabins())
 
     const sh = this.sun.shadow
     this.sun.castShadow = true
@@ -199,7 +203,8 @@ export class Engine {
     sh.normalBias = 0.16; sh.radius = 2.5
     s.add(this.sun, this.sun.target)
 
-    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })
+    // MSAA は使わない（Retina では 1 フレーム 10ms 以上かかる）。輪郭のぎざぎざは最後に FXAA で均す
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })
     this.composer = new EffectComposer(this.r, rt)
     this.composer.addPass(new RenderPass(s, this.cam))
     this.composer.addPass(new ShaderPass(SanitizeShader))
@@ -207,12 +212,16 @@ export class Engine {
     this.composer.addPass(this.bloom)
     this.final = new ShaderPass(FinalShader)
     this.composer.addPass(this.final)
+    this.fxaa = new ShaderPass(FXAAShader)
+    this.composer.addPass(this.fxaa)
 
     this.pr = this.prMax = Math.min(devicePixelRatio, 1.5)
     this.resize()
     this.bind()
     progress('シェーダーを編成中', 0.92); await next()
     this.go(3)
+    // ふだんは描かない船内の部屋なども含めて、先にシェーダーを作っておく（乗船した瞬間に止まらないように）
+    this.r.compile(this.scene, this.cam)
     this.frame(0.016)
     progress('', 1)
   }
@@ -659,6 +668,7 @@ export class Engine {
     this.cam.updateProjectionMatrix()
     U.uPxH.value = h * this.pr
     this.final.uniforms.uAsp!.value = w / h
+    this.fxaa.uniforms.resolution!.value.set(1 / (w * this.pr), 1 / (h * this.pr))
     this.refl.resize(w * this.pr * 0.5, h * this.pr * 0.5)
   }
 
@@ -761,7 +771,9 @@ export class Engine {
     }
     this.cam.updateMatrixWorld()
     cullers.update(this.cam, this.cam.rotation.y, this.pitch)
-    this.fleet.updateLod(c, U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360)))
+    const pxRad = U.uPxH.value / (2 * Math.tan((this.cam.fov * Math.PI) / 360))
+    this.fleet.updateLod(c, pxRad)
+    this.tenders.updateLod(c, pxRad, this.boat)
     // 展望室の中では、内面のディスプレイに船外の景色が映る。船体を描かずに外をそのまま見せる
     const inside = this.inLounge()
     // 隠すのは乗っている船の船体だけ（ほかの船は外の景色として見える）
@@ -770,6 +782,12 @@ export class Engine {
     // 船内の仕掛け（自動扉など）。立っている位置は停泊時の船の座標で渡す
     const here = this.ship ? this.pos.clone().applyMatrix4(new THREE.Matrix4().copy(this.ship.home).invert()) : null
     for (const s of this.fleet.ships) s.lounge?.tick?.(s === this.ship ? here : null, inside && s === this.ship, dt)
+    // 船内の部屋は船体に囲まれて外から見えないので、乗っている間（乗り降りの途中を含む）か、格納庫の扉が開いていて近くにいる間だけ描く
+    for (const s of this.fleet.ships) if (s.rooms.length) {
+      let on = s === this.ship || this.boat?.ship === s || this.lift?.ship === s
+      if (!on && s.hangar && s.hangarOpen > 0) on = c.distanceTo(HANGAR_AT.copy(s.hangar.stop).applyMatrix4(s.group.matrixWorld)) < 4000
+      s.showRooms(on)
+    }
     updateGrass(this.grass, c, this.cam.fov)
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0

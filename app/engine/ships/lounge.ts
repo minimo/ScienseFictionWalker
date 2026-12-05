@@ -211,7 +211,7 @@ export function shellOf(g: THREE.BufferGeometry) {
  */
 export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, number, number]; ry?: number; spawn: THREE.Vector3; look?: THREE.Vector3; tick?: (p: THREE.Vector3 | null, inside: boolean, dt: number) => void; has: (q: THREE.Vector3) => boolean; ticker: Ticker; name: string }) {
   const S = s.scale, ry = o.ry ?? 0
-  for (const t of o.ticker.parts) { t.castShadow = false; t.userData.lite = true; parts.push(t) }
+  for (const t of o.ticker.parts) { t.castShadow = false; t.userData.lite = true; t.userData.managed = t.userData.ticker = true; parts.push(t) }
   const L = new THREE.Matrix4().makeTranslation(...o.c).multiply(new THREE.Matrix4().makeRotationY(ry)).multiply(new THREE.Matrix4().makeScale(1 / S, 1 / S, 1 / S)), m = new THREE.Matrix4()
   for (const p of parts) {
     if (!(p instanceof THREE.Mesh)) continue
@@ -223,6 +223,7 @@ export function mountRoom(s: Ship, parts: THREE.Object3D[], o: { c: [number, num
     p.userData.room = true
     s.group.add(p)
     s.small.push(p)
+    if (!p.userData.hide && !p.userData.outside) s.rooms.push(p)
   }
   // 部屋と殻は船体の外へ影を落とさないよう、部屋の中にいる間だけ影を作る
   const casts = parts.filter((p): p is THREE.Mesh => p instanceof THREE.Mesh && p.castShadow)

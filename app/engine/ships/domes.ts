@@ -148,6 +148,7 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   for (const sg of [-1, 1]) {
     const w = BX + 1.5, o = new THREE.Mesh(new THREE.BoxGeometry(w, BH + 0.6, 1.4).translate(sg * w / 2, BH / 2, DZ), doorM)
     o.castShadow = o.receiveShadow = true
+    o.userData.outside = true // 外から見える扉は、船内の部屋を描かない間も描く
     parts.push(o); leaves.push({ o, sg })
   }
   sign(`${s.name}　乗船口　BOARDING`, 30, 3, -BX + 0.03, 14, 60, Math.PI / 2)
@@ -161,6 +162,7 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   // ここまでが乗船口。ドームと通路の中で乗船口側の扉が閉じている間は描かない（全方位の眺めを遮らないように。当たり判定は残る）
   parts.push(...k.build(), ...new Crowd('stand', stand.splice(0), { env: 0.6, still: true }).group.children)
   const bay = parts.slice()
+  for (const o of bay) o.userData.managed = true
   k = new Kit()
 
   const dome = d.kind === 'ring' ? ring(t) : d.kind === 'hall' ? hall(t) : isles(t)

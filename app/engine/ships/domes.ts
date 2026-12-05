@@ -121,6 +121,8 @@ export function addDomeShip(s: Ship, d: DomeShip) {
     leaf: [s.roomMat(0x46703c, 0.85), s.roomMat(0x5f8a43, 0.85)], bark: s.roomMat(0x5a4636, 0.9),
   }
   const { stand, warm, amber, steel, dark } = t
+  /** 自動扉まわりと通路の足もとの灯り（眩しくないよう控えめに） */
+  const soft = glowMat(0xffd6a0, 1.3)
 
   // ---- 乗船口: 連絡艇が着く広間。艇は口から入って奥で回り、のりばの前に止まる ----
   const deck = s.roomMat(0x5a5e64, 0.6, 0.35, '{ vec2 q=vOP.xz*uS; vec2 f=abs(fract(q/vec2(6.,6.))-.5); diffuseColor.rgb*=(.85+.2*vn(q*.4))*(1.-.35*smoothstep(.47,.5,max(f.x,f.y))); }')
@@ -207,7 +209,8 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   sign(`${names[0]}　${names[1]}`, 16, 1.6, CW, 6.4, BZ0 + 0.03, 0)
   for (const sg of [-1, 1]) B(dark, CW + sg * 4.3, 2.4, BZ0 + 0.15, 0.6, 4.8, 0.3)
   B(dark, CW, 4.95, BZ0 + 0.15, 9.2, 0.5, 0.3)
-  R(warm, CW - 4.6, 4.66, BZ0 + 0.31, CW + 4.6, 4.72, BZ0 + 0.35)
+  // 口の上の梁の正面の灯りの帯（細すぎると画素より細くなってちらつくので幅を持たせ、梁の面から少し離す）
+  R(soft, CW - 4.4, 4.76, BZ0 + 0.36, CW + 4.4, 4.92, BZ0 + 0.4)
   // ここまでが乗船口。ドームと通路の中で乗船口側の扉が閉じている間は描かない（全方位の眺めを遮らないように。当たり判定は残る）
   parts.push(...k.build(), ...new Crowd('stand', stand.splice(0), { env: 0.6, still: true }).group.children)
   const bay = parts.slice()
@@ -220,10 +223,10 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   R(floor, CW - 4, -0.8, gz, CW + 4, 0, BZ0 - 1)
   for (const sg of [-1, 1]) {
     R(wall, CW + sg * 4 - (sg > 0 ? 0 : 1), 0, gz, CW + sg * 4 + (sg > 0 ? 1 : 0), 5, BZ0 - 1)
-    R(warm, CW + sg * 3.97 - 0.02, 0.3, gz + 0.5, CW + sg * 3.97 + 0.02, 0.36, BZ0 - 1.5)
+    R(soft, CW + Math.min(sg * 3.93, sg * 3.99), 0.28, gz + 0.5, CW + Math.max(sg * 3.93, sg * 3.99), 0.38, BZ0 - 1.5)
   }
   R(wall, CW - 5, 5, gz, CW + 5, 5.4, BZ0 - 1)
-  R(lamp, CW - 0.6, 4.94, gz + 1, CW + 0.6, 5, BZ0 - 2)
+  R(glowMat(0xfff0dc, 1.1), CW - 0.6, 4.94, gz + 1, CW + 0.6, 5, BZ0 - 2) // 通路の天井の灯り（狭い通路で眩しくないよう控えめに）
   // 通路の両端の自動扉（二重扉）。乗船口側（A）は奥の壁の口に、ドーム側（B）は通路の出口の門に付け、近づくと左右へ滑って開く。
   // 2 枚が同時に開くことはないので、乗船口からドームは見えず、ドームから乗船口も見えない。
   // 乗船口の広間は A が閉じている間だけ描かずに済ませる（切り替わるのは必ず閉じた扉の陰）
@@ -234,15 +237,13 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   // B の門（扉の袖を収める厚い枠）
   for (const sg of [-1, 1]) R(wall, sg > 0 ? CW + DW : CW - 9, 0, BZ - 0.6, sg > 0 ? CW + 9 : CW - DW, 5.8, BZ + 0.6)
   R(wall, CW - DW, DH, BZ - 0.6, CW + DW, 5.8, BZ + 0.6)
-  R(warm, CW - 8.6, 5.8, BZ - 0.66, CW + 8.6, 5.9, BZ - 0.6); R(warm, CW - 8.6, 5.8, BZ + 0.6, CW + 8.6, 5.9, BZ + 0.66)
+  // 門の両面の上の灯りの帯（門の上面とは重ねず、面から少し離す）
+  for (const sz of [-1, 1]) R(soft, CW - 8.6, 5.3, BZ + sz * 0.64, CW + 8.6, 5.48, BZ + sz * 0.68)
   const doors: { o: THREE.Mesh; sg: number; at: 0 | 1 }[] = []
   for (const [at, z] of [[0, AZ], [1, BZ]] as const) for (const sg of [-1, 1]) {
     const g = new THREE.BoxGeometry(DW, DH, 0.2).translate(CW + sg * DW / 2, DH / 2, z)
     const o = new THREE.Mesh(g, doorM); o.castShadow = o.receiveShadow = true; o.userData.lite = true
     parts.push(o); doors.push({ o, sg, at })
-    // 合わせ目の光の線（扉と一緒に動く）
-    const seam = new THREE.Mesh(new THREE.BoxGeometry(0.04, DH - 0.4, 0.24).translate(CW + sg * 0.02, DH / 2, z), warm); seam.userData.lite = true
-    parts.push(seam); doors.push({ o: seam, sg, at })
   }
 
   parts.push(...k.build())
@@ -255,7 +256,8 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   const inBay = (q: THREE.Vector3) => Math.abs(q.x) < BX + 1 && q.z > BZ0 - 1 && q.z < BZ1 + 5 && q.y > -1 && q.y < BH + 1
   const inWay = (q: THREE.Vector3) => Math.abs(q.x - CW) < 5 && q.z > gz && q.z < BZ0 && q.y > -1 && q.y < 6
   // 展望室として扱う範囲: ドームと、A より内側の通路（ここでは船体を描かない）
-  const inLounge = (q: THREE.Vector3) => dome.has(q) || (Math.abs(q.x - CW) < 5 && q.z > gz - 0.5 && q.z < AZ && q.y > -1 && q.y < 6)
+  // （ドームの範囲は扉 A より奥に限る。アーキペラゴの円などが乗船口の広間まで届いても、扉をくぐるまでは船体を描く）
+  const inLounge = (q: THREE.Vector3) => (dome.has(q) && q.z < AZ) || (Math.abs(q.x - CW) < 5 && q.z > gz - 0.5 && q.z < AZ && q.y > -1 && q.y < 6)
   // 自動扉: 近づくと開く（1 秒で開閉）。もう一方が閉じきるまでは開かない
   const open = [0, 0], near = (q: THREE.Vector3, z: number) => Math.abs(q.x - CW) < 8 && Math.abs(q.z - z) < 6 && q.y > -1 && q.y < 6
   const tick = (p: THREE.Vector3 | null, inside: boolean, dt: number) => {
@@ -291,20 +293,17 @@ export function addDomeShip(s: Ship, d: DomeShip) {
 
 /** 円周に沿った手すり（ガラスの腰壁・笠木・支柱）。O は円の中心、y は床の高さ。gaps は空ける角度 [中心, 半幅]（θ: x = sinθ, z = cosθ） */
 function arcRail(t: Tools, ox: number, oz: number, r: number, y: number, gaps: [number, number][]) {
-  const { B, mesh, steel, cyl } = t
-  const cut = (a: number) => gaps.some(([c, h]) => Math.abs(Math.atan2(Math.sin(a - c), Math.cos(a - c))) < h)
-  const n = Math.ceil((2 * Math.PI * r) / 2.5), da = (2 * Math.PI) / n
-  let run: number | null = null
-  for (let i = 0; i <= n; i++) {
-    const a = i * da, on = i < n && !cut(a + da / 2)
-    if (on && run === null) run = a
-    if (!on && run !== null) {
-      mesh(new THREE.CylinderGeometry(r, r, 1.0, Math.max(2, Math.round((a - run) / da)), 1, true, run, a - run).translate(ox, y + 0.55, oz), t.glass, false).renderOrder = 4
-      run = null
-    }
-    if (on) {
-      const m = a + da / 2
-      B(steel, ox + Math.sin(m) * r, y + 1.08, oz + Math.cos(m) * r, r * da + 0.04, 0.08, 0.1, m)
+  // 円弧の手すり（ガラスの腰壁・笠木・支柱）。gaps は [口の中心の角, 半角] で、口の縁でちょうど切る（両端に支柱）。高さは橋の手すりと同じ
+  const { B, mesh, steel, cyl } = t, TAU = Math.PI * 2
+  const gs = gaps.map(([c, h]) => [((c % TAU) + TAU) % TAU, h] as const).sort((a, b) => a[0] - b[0])
+  const runs: [number, number][] = gs.length ? gs.map(([c, h], i) => { const [nc, nh] = gs[(i + 1) % gs.length]!; return [c + h, (i + 1 < gs.length ? nc : nc + TAU) - nh] }) : [[0, TAU]]
+  for (const [a0, a1] of runs) {
+    if (a1 - a0 < 0.01) continue
+    const n = Math.max(1, Math.ceil(((a1 - a0) * r) / 2.5)), da = (a1 - a0) / n
+    mesh(new THREE.CylinderGeometry(r, r, 1.0, Math.max(2, n * 2), 1, true, a0, a1 - a0).translate(ox, y + 0.55, oz), t.glass, false).renderOrder = 4
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + i * da, m = a + da / 2
+      if (i < n) B(steel, ox + Math.sin(m) * r, y + 1.08, oz + Math.cos(m) * r, 2 * r * Math.sin(da / 2) + 0.04, 0.08, 0.1, m)
       B(steel, ox + Math.sin(a) * r, y + 0.55, oz + Math.cos(a) * r, 0.06, 1.1, 0.06, 0, cyl)
     }
   }
@@ -523,13 +522,15 @@ function hall(t: Tools): Dome {
  * 島ごとに高さが違い、橋はその間をゆるい坂でつなぐ。中央の島には日時計（指針は石垣の緯度 24°）と、上に浮かぶ輪の電光掲示板
  */
 function isles(t: Tools): Dome {
-  const { s, B, mesh, lite, rnd, stand, photo, warm, amber, steel, dark, cyl, ball } = t
+  const { s, B, mesh, lite, rnd, stand, photo, steel, dark, cyl, ball } = t
+  // 島の中の灯りは眩しくないよう、ほかのドームの 8 割の明るさにする
+  const warm = glowMat(0xffd6a0, 2.8), amber = glowMat(0xffb070, 2.4)
   const gz = -70, O = new THREE.Vector3(CW, 0, -100), W = 3.3
   const grass = s.roomMat(0x557241, 0.95, 0, '{ vec2 q=vOP.xz*uS; diffuseColor.rgb*=.78+.3*vn(q*.6)+.12*vn(q*4.); }')
   const stone = s.roomMat(0x9a938a, 0.8, 0, '{ vec2 q=vOP.xz*uS; vec2 f=abs(fract(q/vec2(1.2,.6))-.5); diffuseColor.rgb*=(.85+.2*vn(q*2.))*(1.-.25*smoothstep(.45,.5,max(f.x,f.y))); }')
   const rock = s.roomMat(0x5d5045, 0.95, 0, '{ vec3 q=vOP*uS; diffuseColor.rgb*=.6+.5*vn(q.xz*.15+q.y*.3)+.2*vn(q.xy*.8); }')
   const wood = s.roomMat(0x9a7350, 0.6), white = s.roomMat(0xe4e1da, 0.5), brass = s.roomMat(0xc9a256, 0.28, 0.9)
-  const cyan = glowMat(0x8fd0ff, 2.2), cone = new THREE.ConeGeometry(0.5, 1, 20)
+  const cyan = glowMat(0x8fd0ff, 1.76), cone = new THREE.ConeGeometry(0.5, 1, 20)
 
   // 島: 中心（部屋の m、O からの相対）、上面の高さ y、半径 r。parent は橋でつながる内側の島
   interface Isle { x: number; z: number; y: number; r: number; parent?: number; gaps: number[] }
@@ -552,16 +553,17 @@ function isles(t: Tools): Dome {
 
   for (const I of L) {
     const T = I.y, R = I.r
-    // 上面の芝生と、縁の石の縁石（橋の口を空ける）
+    // 上面の芝生と、縁の石の縁取り（芝生とほぼ同じ高さ。手すりは橋と同じく床から立てる。橋の口を空ける）
     mesh(new THREE.CylinderGeometry(R - 0.6, R - 0.6, 0.6, 96).translate(I.x, T - 0.3, I.z), grass)
-    const curb = [[-0.7, T - 1.2], [-0.7, T + 0.55], [0, T + 0.55], [0, T - 1.2], [-0.7, T - 1.2]].map(([x, y]) => new THREE.Vector2(R + x!, y!))
+    const curb = [[-0.7, T - 1.2], [-0.7, T + 0.04], [0, T + 0.04], [0, T - 1.2], [-0.7, T - 1.2]].map(([x, y]) => new THREE.Vector2(R + x!, y!))
     const gs = I.gaps.slice().sort((a, b) => a - b), h = hw(I)
     for (let i = 0; i < gs.length; i++) {
       const a0 = gs[i]! + h, a1 = (i + 1 < gs.length ? gs[i + 1]! : gs[0]! + Math.PI * 2) - h
       if (a1 - a0 > 0.01) mesh(new THREE.LatheGeometry(curb, Math.max(8, Math.ceil(((a1 - a0) * R) / 1.2)), a0, a1 - a0).translate(I.x, 0, I.z), stone)
-      for (const e of [gs[i]! - h, gs[i]! + h]) { const [x, z] = at(I, e, R - 0.35); B(stone, x, T - 0.325, z, 0.7, 1.75, 0.1, e - Math.PI / 2) }
+      for (const e of [gs[i]! - h, gs[i]! + h]) { const [x, z] = at(I, e, R - 0.35); B(stone, x, T - 0.58, z, 0.7, 1.24, 0.1, e - Math.PI / 2) }
     }
-    arcRail(t, I.x, I.z, R - 0.35, T + 0.5, I.gaps.map(g => [g, h]))
+    // 手すりは橋の手すりの位置（橋の中心線から W/2）でちょうど切り、高さも橋とそろえて、橋の手すりにつなぐ
+    arcRail(t, I.x, I.z, R - 0.35, T, I.gaps.map(g => [g, Math.asin(W / 2 / (R - 0.35))]))
     // 島の下の先細りの岩塊。輪郭を少しずつ乱す
     const depth = R * 1.5, prof: THREE.Vector2[] = []
     for (let i = 0; i <= 20; i++) { const u = i / 20; prof.push(new THREE.Vector2(Math.max(0.3, R * Math.pow(1 - u, 0.7) * (0.97 + 0.05 * Math.sin(i * 2.3 + R))), T - 1.2 - u * depth)) }
@@ -608,30 +610,35 @@ function isles(t: Tools): Dome {
     }
   }
 
-  // 橋: 床版・桁・ガラスの手すり・足もとの灯り。両端は島の縁から 1.2m 内側まで
-  const bridge = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+  // 橋: 床版・桁・ガラスの手すり・足もとの灯り。両端は島の縁から 1.2m 内側まで。
+  // 手すりは両端から t0・t1（水平の長さ）だけ短くして、島の手すりの輪に届く所から始める
+  const bridge = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, t0 = 0, t1 = 0) => {
     const dx = x1 - x0, dz = z1 - z0, run = Math.hypot(dx, dz), len = Math.hypot(run, y1 - y0)
     const ry = Math.atan2(-dz, dx), rz = Math.atan2(y1 - y0, run), nx = -dz / run, nz = dx / run
     const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, mz = (z0 + z1) / 2
     B(stone, mx, my - 0.25, mz, len, 0.5, W, ry, undefined, rz)
     B(dark, mx, my - 1.0, mz, len, 1.0, 1.4, ry, undefined, rz)
+    const P = (u: number) => [x0 + dx * u, y0 + (y1 - y0) * u, z0 + dz * u] as const, u0 = t0 / run, u1 = 1 - t1 / run
+    const [ax, ay, az] = P(u0), [bx, by, bz] = P(u1), rl = len * (u1 - u0)
     for (const sg of [-1, 1]) {
       const ox = nx * sg * W / 2, oz = nz * sg * W / 2, v = (x: number, y: number, z: number) => new THREE.Vector3(x + ox, y, z + oz)
-      mesh(strip([v(x0, y0, z0), v(x1, y1, z1)], [v(x0, y0 + 1.0, z0), v(x1, y1 + 1.0, z1)]), t.glass, false).renderOrder = 4
-      B(steel, mx + ox, my + 1.03, mz + oz, len, 0.08, 0.1, ry, undefined, rz)
+      mesh(strip([v(ax, ay + 0.05, az), v(bx, by + 0.05, bz)], [v(ax, ay + 1.05, az), v(bx, by + 1.05, bz)]), t.glass, false).renderOrder = 4
+      B(steel, (ax + bx) / 2 + ox, (ay + by) / 2 + 1.08, (az + bz) / 2 + oz, rl + 0.04, 0.08, 0.1, ry, undefined, rz)
       B(warm, mx + ox * 0.88, my + 0.03, mz + oz * 0.88, len, 0.03, 0.06, ry, undefined, rz)
       B(amber, mx + ox * 1.01, my - 0.5, mz + oz * 1.01, len, 0.06, 0.03, ry, undefined, rz)
-      const n = Math.floor(len / 2)
-      for (let i = 0; i <= n; i++) { const u = i / n; B(steel, x0 + dx * u + ox, y0 + (y1 - y0) * u + 0.5, z0 + dz * u + oz, 0.06, 1.0, 0.06, 0, cyl) }
+      const n = Math.max(1, Math.round(rl / 2))
+      for (let i = 0; i <= n; i++) { const [x, y, z] = P(u0 + ((u1 - u0) * i) / n); B(steel, x + ox, y + 0.55, z + oz, 0.06, 1.1, 0.06, 0, cyl) }
     }
     // 橋の上の人
     if (rnd() < 0.7) { const u = 0.3 + rnd() * 0.4; stand.push(M4(x0 + dx * u + nx * 0.6, y0 + (y1 - y0) * u, z0 + dz * u + nz * 0.6, 1, 0.92 + rnd() * 0.1, 1, Math.atan2(nx, nz))) }
   }
-  { const H = L[hub]!; bridge(CW, 0, gz, CW, H.y, H.z + H.r - 1.2) }
+  // 島の手すりの輪（半径 r - 0.35）と橋の手すりの線（中心線から W/2）が交わる所までの、床版の端からの長さ
+  const trim = (I: Isle) => Math.sqrt((I.r - 0.35) ** 2 - (W / 2) ** 2) - (I.r - 1.2)
+  { const H = L[hub]!; bridge(CW, 0, gz, CW, H.y, H.z + H.r - 1.2, 0, trim(H)) }
   for (const I of L) {
     if (I.parent === undefined) continue
     const P = L[I.parent]!, a = ang(P, I)
-    bridge(...(([x, z]) => [x, P.y, z] as const)(at(P, a, P.r - 1.2)), ...(([x, z]) => [x, I.y, z] as const)(at(I, a + Math.PI, I.r - 1.2)))
+    bridge(...(([x, z]) => [x, P.y, z] as const)(at(P, a, P.r - 1.2)), ...(([x, z]) => [x, I.y, z] as const)(at(I, a + Math.PI, I.r - 1.2)), trim(P), trim(I))
   }
 
   // 中央の島: 石の広場と日時計（文字盤の半径 5m、指針は 24° 傾ける）

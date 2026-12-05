@@ -16,7 +16,7 @@ import { AIRPORT_VIEW, makeAirport } from './airport'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
 import { makeKabira } from './kabira'
-import { CABIN, DOOR_IN, Tenders, type Tender } from './tender'
+import { CABIN, STEP, Tenders, stepY, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
 import { Fleet } from './ships/fleet'
@@ -629,10 +629,11 @@ export class Engine {
     }
     if (this.boat) {
       const b = this.boat, st = b.state()
-      return st.at >= 0 ? `E：降りる（${b.stopName(st.at)}）　出発まで ${Math.ceil(st.wait)} 秒` : `${b.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
+      if (st.at < 0) return `${b.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
+      return b.walkable ? `${b.stopName(st.at)}　開いている扉から降りられます　出発まで ${Math.ceil(st.wait)} 秒` : b.opening ? `${b.stopName(st.at)} に着きました　扉が開きます` : `${b.stopName(st.at)}　まもなく出発します`
     }
     const bn = this.berth(), R = bn?.route
-    if (bn && R) return bn.boat ? `E：連絡艇に乗る（${R.stopName(1 - bn.stop)} 行き）` : !R.ready() ? `${R.ship.name} の出航中は連絡艇は運休です` : bn.eta > 25 ? `E：連絡艇を呼ぶ（${R.stopName(1 - bn.stop)} 行き）` : `${R.stopName(1 - bn.stop)} 行きの連絡艇はあと ${Math.ceil(bn.eta)} 秒で着きます`
+    if (bn && R) return bn.boat ? (bn.boat.walkable ? `${R.stopName(1 - bn.stop)} 行きの連絡艇　開いている扉の踏み段から乗れます　出発まで ${Math.ceil(bn.boat.state().wait)} 秒` : bn.boat.opening ? `${R.stopName(1 - bn.stop)} 行きの連絡艇　扉が開きます` : `${R.stopName(1 - bn.stop)} 行きの連絡艇　まもなく出発します`) : !R.ready() ? `${R.ship.name} の出航中は連絡艇は運休です` : bn.eta > 25 ? `E：連絡艇を呼ぶ（${R.stopName(1 - bn.stop)} 行き）` : `${R.stopName(1 - bn.stop)} 行きの連絡艇はあと ${Math.ceil(bn.eta)} 秒で着きます`
     const g = this.gate()
     if (g) return `E：${g.ship.name} に乗船する`
     return this.exit() ? 'E：下船する（光柱で発着場へ降ります）' : ''
@@ -644,36 +645,64 @@ export class Engine {
   }
   /** 連絡艇の向き（世界座標での船首の方位） */
   private boatYaw(b: Tender) { const f = new THREE.Vector3(1, 0, 0).applyQuaternion(b.group.quaternion); return Math.atan2(-f.z, f.x) }
-  /** E: 連絡艇の乗り降り。停泊中だけ */
+  /** E: のりばで連絡艇を呼ぶ（乗り降りは開いた扉の踏み段を歩いて行う） */
   private useBoat() {
     if (this.boat) {
       const b = this.boat, st = b.state()
-      if (st.at < 0) { this.say(`${b.stopName(1 - st.leg)} に着くまでお待ちください`); return }
-      this.tYaw = this.yaw += this.boatYaw(b)
-      const out = b.outside()
-      if (st.at === 1) {
-        // 船の乗船口へ。立ち位置は停泊時の船の座標で持つ
-        this.ship = b.ship; this.escort = null
-        if (b.ship.away) out.applyMatrix4(b.ship.deltaInv)
-        this.pos.copy(out)
-      } else this.pos.copy(out).setY(STREET_Y)
-      this.vel.set(0, 0, 0); this.vy = 0
-      this.boat = null
-      this.say(st.at === 1 ? `${b.ship.name} に乗船しました` : `${b.stopName(st.at)} に降りました`)
+      this.say(st.at < 0 ? `${b.stopName(1 - st.leg)} に着くまでお待ちください` : '開いている扉から歩いて降りてください')
       return
     }
     const n = this.berth()
     if (!n) return
-    if (!n.boat) {
-      const e = n.call()
-      this.say(e < 0 ? `${n.route.ship.name} の出航中は連絡艇は運休です` : e < n.eta - 1 ? `連絡艇を呼びました　あと ${Math.ceil(e)} 秒で着きます` : `連絡艇はあと ${Math.ceil(e)} 秒で着きます`)
-      return
+    if (n.boat) { this.say('連絡艇の開いている扉の踏み段から歩いて乗ってください'); return }
+    const e = n.call()
+    this.say(e < 0 ? `${n.route.ship.name} の出航中は連絡艇は運休です` : e < n.eta - 1 ? `連絡艇を呼びました　あと ${Math.ceil(e)} 秒で着きます` : `連絡艇はあと ${Math.ceil(e)} 秒で着きます`)
+  }
+  /**
+   * 停泊中の連絡艇のそばを歩くとき: 下りた踏み段に歩き入ると乗る（true を返す）。艇の胴と機関ポッドには入れない（ox, oz へ戻す）。
+   * ship は立っている船（格納庫の甲板。pos は停泊時の船の座標）、null なら地上
+   */
+  private nearBoats(ship: Ship | null, ox: number, oz: number) {
+    const W = (x: number, z: number) => { const w = new THREE.Vector3(x, this.pos.y, z); return ship ? w.applyMatrix4(ship.delta) : w }
+    const inv = new THREE.Matrix4(), q = new THREE.Vector3()
+    for (const R of this.tenders.routes) {
+      if (ship && ship !== R.ship) continue
+      for (const b of R.boats) {
+        if (b.group.position.distanceToSquared(W(this.pos.x, this.pos.z)) > 40 * 40) continue
+        inv.copy(b.group.matrixWorld).invert()
+        const loc = (x: number, z: number) => q.copy(W(x, z)).applyMatrix4(inv)
+        const l = loc(this.pos.x, this.pos.z)
+        if (l.y < -2 || l.y > 3.4) continue
+        if (b.walkable && b.state().at === (ship ? 1 : 0) && l.x > STEP.x0 && l.x < STEP.x1 && l.z > STEP.z1 - 0.06 && l.z < STEP.z0) {
+          const by = this.boatYaw(b)
+          this.boat = b; this.ship = null; this.escort = null
+          this.boatLocal.set(l.x, stepY(l.z), l.z)
+          this.yaw -= by; this.tYaw -= by; this.vel.applyAxisAngle(UP_Y, -by); this.vy = 0
+          this.say(`連絡艇 はやて に乗りました　${R.stopName(1 - b.state().at)} 行き`)
+          return true
+        }
+        const solid = (v: THREE.Vector3) => (v.x > -12.4 && v.x < 12.8 && Math.abs(v.z) < 2.5) || (v.x > -5.8 && v.x < 6.8 && Math.abs(v.z) < 4.4)
+        if (!solid(l)) continue
+        if (!solid(loc(this.pos.x, oz))) this.pos.z = oz
+        else if (!solid(loc(ox, this.pos.z))) this.pos.x = ox
+        else { this.pos.x = ox; this.pos.z = oz }
+      }
     }
-    this.boat = n.boat; this.ship = null; this.escort = null
-    this.boatLocal.copy(DOOR_IN)
-    this.tYaw = this.yaw = -Math.PI / 2 // 客室の前を向く
-    this.vel.set(0, 0, 0)
-    this.say(`連絡艇 はやて に乗りました　${n.route.stopName(1 - n.stop)} 行き`)
+    return false
+  }
+  /** 連絡艇の踏み段を下りきって外へ出る（発着場か、船の乗船口） */
+  private leaveBoat() {
+    const b = this.boat!, st = b.state(), by = this.boatYaw(b)
+    const p = this.boatLocal.clone().setY(stepY(this.boatLocal.z)).applyMatrix4(b.group.matrixWorld)
+    this.yaw += by; this.tYaw += by; this.vel.applyAxisAngle(UP_Y, by); this.vy = 0
+    if (st.at === 1) {
+      // 船の乗船口へ。立ち位置は停泊時の船の座標で持つ
+      this.ship = b.ship; this.escort = null
+      if (b.ship.away) p.applyMatrix4(b.ship.deltaInv)
+    }
+    this.pos.copy(p)
+    this.boat = null
+    this.say(st.at === 1 ? `${b.ship.name} に乗船しました` : `${b.stopName(st.at)} に降りました`)
   }
   /** 停車中の扉口からホームへ降りる（扉口の外へ歩き出たとき） */
   private alight() {
@@ -773,13 +802,20 @@ export class Engine {
     if (this.lift) {
       this.climb(dt)
     } else if (this.boat) {
-      // 客室の中を歩く: 座席の間の通路と、後ろの立ち席
-      const L = this.boatLocal, C = CABIN
+      // 客室の中を歩く: 座席の間の通路と、後ろの立ち席。踏み段が下りていれば、左舷の扉口から踏み段を下りて外へ出られる
+      const L = this.boatLocal, C = CABIN, b = this.boat, open = b.walkable
       let nx = clamp(L.x + this.vel.x * dt, C.x0, C.x1)
       if (Math.abs(L.z) > C.aisle) nx = Math.min(nx, C.rear)
+      if (L.z < -C.rearZ) nx = clamp(nx, STEP.x0, STEP.x1)
       L.x = nx
-      L.z = clamp(L.z + this.vel.z * dt, -(nx < C.rear ? C.rearZ : C.aisle), nx < C.rear ? C.rearZ : C.aisle)
-      const o = this.boat.group, p = L.clone(); p.y = 1.62 + by
+      const inDoor = nx >= STEP.x0 && nx <= STEP.x1 && open
+      // 踏み段が上がり始めたら、段の上にいる人は外へ降ろし、扉口にいる人は客室へ戻す
+      const nz = !open && L.z < -C.rearZ ? (L.z < STEP.z0 - 0.2 && b.state().at >= 0 ? STEP.z1 - 0.1 : -C.rearZ)
+        : clamp(L.z + this.vel.z * dt, nx < C.rear ? (inDoor ? -9 : -C.rearZ) : -C.aisle, nx < C.rear ? C.rearZ : C.aisle)
+      L.z = nz
+      if (L.z < STEP.z1 - 0.05) { this.leaveBoat(); return }
+      L.y = stepY(L.z)
+      const o = b.group, p = L.clone(); p.y += 1.62 + by
       this.cam.position.copy(p.applyMatrix4(o.matrixWorld))
       this.pos.copy(L).applyMatrix4(o.matrixWorld)
       this.cam.quaternion.copy(o.quaternion).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')))
@@ -800,7 +836,9 @@ export class Engine {
       this.cam.position.copy(p.applyMatrix4(this.tram.train.matrixWorld))
       this.cam.rotation.set(this.pitch, this.yaw + this.tram.train.rotation.y, Math.sin(this.time * 1.3) * 0.002, 'YXZ')
     } else if (this.ship) {
+      const ox = this.pos.x, oz = this.pos.z
       this.walkDeck(dt)
+      if (this.nearBoats(this.ship, ox, oz)) return
       this.stepAcc += speed * dt
       if (this.stepAcc > (run ? 2.1 : 1.25)) { this.stepAcc = 0; this.audio.step(false) }
       this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z).applyMatrix4(this.ship.delta)
@@ -809,6 +847,7 @@ export class Engine {
       const ox = this.pos.x, oz = this.pos.z, up = this.onStation()
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
       resolve(this.pos, ox, oz)
+      if (this.nearBoats(null, ox, oz)) return
       // ホームから、停車中のトラムの開いている扉口へ歩き入ると乗る
       if (up && up.kind === 'platform' && this.tram.at === up.i && this.tram.open) {
         const q = this.tramLocal(this.pos)

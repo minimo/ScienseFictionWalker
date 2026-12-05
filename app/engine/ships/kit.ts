@@ -10,7 +10,7 @@ export type V3 = [number, number, number]
 export type Station = [number, number, number, number, number, number, number]
 
 /** 単調 3 次補間で断面列をなめらかに繋ぐ */
-function pchip(st: Station[], t: number, c: number) {
+export function pchip(st: Station[], t: number, c: number) {
   let i = 0
   while (i < st.length - 2 && t > st[i + 1]![0]) i++
   const sl = (k: number) => (st[k + 1]![c]! - st[k]![c]!) / (st[k + 1]![0] - st[k]![0])
@@ -143,6 +143,8 @@ export function cutDistance(cuts: Cut[], x: number, y: number, z?: number) {
 export interface HullOpt {
   color: number
   cuts?: Cut[]
+  /** cuts のうち船体を貫く口（乗り入れる格納庫など）。中に機構を敷かず、内側の暗い芯も抜く */
+  through?: Cut[]
   trim?: number // 切り欠きの縁の光の色
   panel?: number // パネルの基本寸法(m)
   decal?: THREE.Texture
@@ -509,27 +511,43 @@ export class Ship {
       const u0 = 0.06 + this.r() * 0.72, v0 = -0.2 + this.r() * 0.38
       l.plates.push([u0, Math.min(0.93, u0 + 0.05 + this.r() * 0.2), v0, v0 + 0.03 + this.r() * 0.1, (o.panel ?? 20) * (0.04 + this.r() * 0.09)])
     }
+    if (o.through?.length) this.through.push(...o.through)
     const depth = x.depth ?? 10, mat = this.hullMat(o), su = x.segU ?? 220, sv = x.segV ?? 112, ar = x.around ?? 20
     const outer = new THREE.Mesh(l.geo(su, sv, 0, ar), mat)
     outer.userData.outer = true
     this.group.add(outer)
     if (o.cuts?.length) for (const k of [0.16, 0.34]) { const o = new THREE.Mesh(l.geo(su >> 1, sv >> 1, -depth * k, ar), mat); this.inner.push(o); this.group.add(o) } // 外殻の厚み
     if (x.core !== false && o.cuts?.length) {
-      this.dark.push(zeroUV(l.geo(su >> 1, sv >> 1, -depth, 1)))
+      const core = zeroUV(l.geo(su >> 1, sv >> 1, -depth, 1)), th = o.through
+      if (th?.length) {
+        // 貫く口の中を通る芯の面を抜く
+        const pa = core.attributes.position!, ix = core.index!.array, keep: number[] = []
+        for (let i = 0; i < ix.length; i += 3) {
+          const a = ix[i]!, b = ix[i + 1]!, c = ix[i + 2]!
+          // 頂点が 1 つでも口の中にあれば抜く（口の縁をまたぐ大きな三角形を残さない）
+          if ([a, b, c].every(v => cutDistance(th, pa.getX(v), pa.getY(v), pa.getZ(v)) > 0)) keep.push(a, b, c)
+        }
+        core.setIndex(keep)
+      }
+      this.dark.push(core)
       const n = x.greeble ?? 1500, p = new THREE.Vector3(), nn = new THREE.Vector3()
       for (let i = 0, k = 0; i < n * 14 && k < n; i++) {
         const u = this.r(), v = this.r()
         l.at(u, v, p)
         const sd = cutDistance(o.cuts, p.x, p.y, p.z)
         if (sd > -depth * 0.25 || l.rad(u) < depth * 2) continue
+        if (o.through?.length && cutDistance(o.through, p.x, p.y, p.z) < depth * 0.5) continue
         k++
         l.normal(u, v, nn)
         p.addScaledVector(nn, -depth)
+        if (o.through?.length && cutDistance(o.through, p.x, p.y, p.z) < depth * 1.5) continue
         this.put(p, nn, depth * (0.25 + this.r() * (x.grow ?? 0.6)))
       }
     }
     return mat
   }
+  /** 船体を貫く口（HullOpt.through）。機器を置かない */
+  private through: Cut[] = []
   /** 向き付きグリーブル 1 個 */
   put(p: THREE.Vector3, n: THREE.Vector3, h: number, kind = Math.floor(this.r() * 4)) {
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), n)
@@ -537,6 +555,8 @@ export class Ship {
     // 船軸に揃える
     const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(q), t = new THREE.Vector3(1, 0, 0).addScaledVector(n, -n.x)
     if (t.lengthSq() > 0.01) { t.normalize(); q.premultiply(new THREE.Quaternion().setFromUnitVectors(ax, t)) }
+    // 船体を貫く口の中には置かない（乱数の消費は変えない）
+    if (this.through.length && cutDistance(this.through, p.x, p.y, p.z) < h + w * long) return
     this.nur[kind]!.push(new THREE.Matrix4().compose(p, q, new THREE.Vector3(w * long, h, w)))
   }
   /** ロフト表面の範囲に機器を散布（v: 0.25 が上面、0.75 が下面） */

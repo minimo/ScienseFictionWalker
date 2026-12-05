@@ -3,7 +3,7 @@ import { ATMOS_GLSL, NOISE_GLSL, U } from '../atmosphere'
 import { PIER, rng } from '../world'
 import { DOME, addDome, hullLayer } from './lounge'
 import { ANVIL, MERIDIAN, MONOLITH, addDomeShip, boardCut } from './domes'
-import { GALLERY, addGallery } from './gallery'
+import { GALLERY, addGallery, hangarCut } from './gallery'
 import { Flight } from './flight'
 import { Loft, Ship, numberTexture, type Cut, type Station, type HullOpt } from './kit'
 
@@ -126,8 +126,9 @@ export function ship003() {
     cuts: [
       [-170, 158, 40, 152, 2, 8, 0.15], [40, 152, 200, 96, 8, 34, 0.1], [200, 60, 330, 66, 36, 14, 0.1], [-210, 44, -60, 48, 8, 16, 0.22],
       [310, 136, 500, 130, 9, 12, 0.15], [-60, 34, 150, 44, 9, 22, 0.15], [-330, 6, -230, 18, 5, 6, 0.2],
-      [-77, 198.4, -69, 198.4, 6, 6, 0.15], // 格納庫の口（両舷。扉は gallery.ts）
+      hangarCut(4.5), // 格納庫の口（両舷。中は gallery.ts）
     ],
+    through: [hangarCut(4.5)],
     ...markings([
       { box: [-150, 92, 10, 132], text: '003', color: '#4b4642' },
       { box: [-150, 79, 10, 87], text: 'GRAND ARC  INTERSTELLAR FERRY', color: '#6a625c' },

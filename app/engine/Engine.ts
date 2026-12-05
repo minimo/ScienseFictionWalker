@@ -98,6 +98,16 @@ interface Gate { ship: Ship; top: THREE.Vector3; bot: THREE.Vector3 }
 interface Lift extends Gate { up: boolean; go: boolean; t: number; dur: number; from: THREE.Vector3; deck?: THREE.Vector3 }
 const next = () => new Promise(r => setTimeout(r, 16))
 
+/** 原点（離島ターミナルの街側の端）の向き: ワールドの X = 西、Y = 上、Z = 北 を、地球の中心から見た向きに移す */
+const GEO0 = (() => {
+  const lon = THREE.MathUtils.degToRad(124.1555 + 160 / (111320 * Math.cos(THREE.MathUtils.degToRad(24.45)))), lat = THREE.MathUtils.degToRad(24.337482)
+  const E = new THREE.Vector3(-Math.sin(lon), Math.cos(lon), 0)
+  const N = new THREE.Vector3(-Math.sin(lat) * Math.cos(lon), -Math.sin(lat) * Math.sin(lon), Math.cos(lat))
+  const Up = new THREE.Vector3(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat))
+  return new THREE.Matrix4().makeBasis(E.negate(), Up, N)
+})()
+const GEO_M = new THREE.Matrix4(), GEO_R = new THREE.Matrix4(), GEO_A = new THREE.Vector3()
+
 export class Engine {
   private crossing!: Crossing
   r: THREE.WebGLRenderer
@@ -169,6 +179,10 @@ export class Engine {
     const s = this.scene
     progress('大気を生成中', 0.05); await next()
     U.uNoise.value = makeNoiseTexture()
+    new THREE.TextureLoader().load('/earth/land.png', t => {
+      t.colorSpace = THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 4
+      U.uLand.value = t
+    })
     s.add(makeSky())
     this.envScene.add(makeSky())
     this.pmrem = new THREE.PMREMGenerator(this.r)
@@ -324,6 +338,11 @@ export class Engine {
     this.scene.environmentIntensity = PRESETS[this.preset]!.env * (1 - 0.55 * k)
     const f = this.flightOf(this.ship ?? this.escort)
     U.uOrb.value.set(f ? f.dir.x * f.orbit : 0, f ? f.dir.z * f.orbit : 0)
+    // 周回で回った分だけ、原点の真下を船首方向の大円に沿って進める
+    const o = U.uOrb.value, ol = o.length()
+    GEO_M.copy(GEO0)
+    if (ol > 1) GEO_M.multiply(GEO_R.makeRotationAxis(GEO_A.set(o.y / ol, 0, -o.x / ol), ol / 6371000))
+    U.uGeo.value.setFromMatrix4(GEO_M)
   }
   /** 駅のホームか階段に立っていれば、その床 */
   onStation() {
@@ -949,6 +968,7 @@ export class Engine {
           this.nextPr = Math.min(this.prTop, this.pr + 0.1)
           this.fast = 0; this.upAt = t
         }
+        if (this.wait > 8 && t - this.upAt > 30000) { this.wait = Math.max(8, this.wait / 2); this.upAt = t - 6000 }
         const ears = this.cam.position
         let roar = 0, siren = 0
         for (const f of this.fleet.flights) {
@@ -983,4 +1003,3 @@ export class Engine {
     this.r.domElement.remove()
   }
 }
-        if (this.wait > 8 && t - this.upAt > 30000) { this.wait = Math.max(8, this.wait / 2); this.upAt = t - 6000 }

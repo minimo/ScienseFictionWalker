@@ -358,9 +358,13 @@ export function makeWater() {
         foam+=smoothstep(.80,.95,texture2D(uNoise,p*vec2(.004,.012)+uTime*vec2(.0008,.003)).b+.12*fn)*.3*smoothstep(-150.,-600.,d)*(1.-kb);
         col=mix(col,amb*.85+uSunCol*.16,clamp(foam,0.,.9));
         vec3 ins; vec3 ex=fogExt(vWP,ins); col=col*ex+ins*(1.-ex);
-        // 高空では平らな海を、球として描く地球につなぐ（島の礁池の周りだけは残す）
+        // 高空では平らな海を、球として描く地球につなぐ（島の礁池の周りだけは残す）。西表島などの周りの島は地球の陸として海面に描く
         float hc=cameraPosition.y;
-        if(hc>7000.){ vec4 pl=planet(-V); float k=max(smoothstep(20000.,60000.,hc)*smoothstep(-1500.,-9000.,d),smoothstep(55000.,95000.,max(abs(p.x),abs(p.y)))*smoothstep(7000.,12000.,hc)); col=mix(col,pl.rgb,k*pl.a); }
+        if(hc>7000.){
+          vec4 pl=planet(-V); float a=smoothstep(7000.,12000.,hc)*pl.a;
+          col=mix(col,gLandCol*ex+ins*(1.-ex),gLand*a); // 近くの島には、海面と同じ大気を掛ける
+          col=mix(col,pl.rgb,max(smoothstep(20000.,60000.,hc)*smoothstep(-1500.,-9000.,d),smoothstep(55000.,95000.,max(abs(p.x),abs(p.y))))*a);
+        }
         gl_FragColor=vec4(col,1.);
       }`,
   })

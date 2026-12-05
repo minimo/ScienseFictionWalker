@@ -70,6 +70,10 @@ export const U = {
   uPxH: { value: 800 },
   /** 周回中に眼下の地表が進んだ距離（ワールド XZ） */
   uOrb: { value: new THREE.Vector2() },
+  /** 陸の形（scripts/build-earth.py）。海岸線までの符号付き距離を正距円筒図法で持つ */
+  uLand: { value: null as THREE.Texture | null },
+  /** 原点の真上を +Y とする向きを、地球の中心から見た向き（X = 経度 0、Z = 北極）に移す。周回で回った分も含む */
+  uGeo: { value: new THREE.Matrix3() },
   /** 逆転深度バッファ使用時 1 */
   uRevZ: { value: 0 },
 }
@@ -84,7 +88,7 @@ float fbm2(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*vn(p); p=mat2(1.
 `
 
 export const ATMOS_GLSL = /* glsl */ `
-uniform float uTime,uFog,uMist,uNight; uniform vec2 uOrb; uniform vec3 uSunDir,uSunCol,uZenith,uMid,uHorizon,uSunside;
+uniform float uTime,uFog,uMist,uNight; uniform vec2 uOrb; uniform sampler2D uLand; uniform mat3 uGeo; uniform vec3 uSunDir,uSunCol,uZenith,uMid,uHorizon,uSunside;
 vec3 skyBase(vec3 d){
   float h=max(d.y,0.);
   float az=dot(normalize(d.xz+1e-5),normalize(uSunDir.xz))*.5+.5;
@@ -95,8 +99,11 @@ vec3 skyBase(vec3 d){
   col+=uSunCol*(pow(m,6.)*.07+pow(m,48.)*.16)*exp(-h*1.2);
   return col;
 }
-// 高空から見た地球（半径 6371km の球）。当たらなければ a=0
+// planet() が最後に見た点の陸らしさと、霞と雲を掛ける前の陸の色
+float gLand; vec3 gLandCol;
+// 高空から見た地球（半径 6371km の球）。当たらなければ a=0。陸と海の形は実際の地球に合わせる
 vec4 planet(vec3 d){
+  gLand=0.;
   float h=max(cameraPosition.y,1.), b=-(6371000.+h)*d.y, c=h*(12742000.+h), q=b*b-c;
   if(b<=0.||q<=0.) return vec4(0.);
   float s=sqrt(q), t=c/(b+s), mu=s/6371000.; // mu: 地表での視線の立ち具合
@@ -106,9 +113,20 @@ vec4 planet(vec3 d){
   float cl=fbm2(p*.0000085+vec2(fbm2(p*.0000031),fbm2(p*.0000047+9.))*2.4);
   float fine=mix(vn(p*.00022)*.6+vn(p*.0007)*.4,.5,smoothstep(800.,6000.,px));
   float cloud=smoothstep(.50,.82,cl+.22*(fine-.5));
-  float land=smoothstep(.615,.635,w+.05*(fine-.5))*smoothstep(60000.,400000.,length(cameraPosition.xz+d.xz*t)+length(uOrb));
+  // 見えている点の緯度・経度。球の中心から見た向きを、カメラの真下から原点の真下へ戻してから地球の向きに移す
+  vec3 n=normalize(vec3(d.x*t,6371000.+h+d.y*t,d.z*t));
+  float sl=length(cameraPosition.xz);
+  if(sl>1.){ vec3 ax=vec3(cameraPosition.z,0.,-cameraPosition.x)/sl; float th=sl/6371000.; n=n*cos(th)+cross(ax,n)*sin(th)+ax*dot(ax,n)*(1.-cos(th)); }
+  vec3 e=uGeo*n;
+  float lat=asin(clamp(e.z,-1.,1.));
+  // 経度の継ぎ目で微分が跳ばないよう、詳細度は画素の大きさから決める（1 画素 = 南北 4.9 km）
+  float sd=(textureLod(uLand,vec2(atan(e.y,e.x)/6.2831853+.5,.5+lat/3.1415927),log2(max(px/4890.,1.))).r*255.-128.)*500.;
+  sd+=(fine-.5)*3000.+(w-.5)*5000.;
+  float land=smoothstep(-px-400.,px+400.,sd);
+  float ice=smoothstep(64.,76.,abs(lat)*57.29578)*land; // 南極と北極圏の氷
   vec3 amb=mix(uMid,uHorizon,.5)+uSunCol*.18*max(uSunDir.y+.25,0.);
-  vec3 col=amb*mix(vec3(.05,.13,.24),mix(vec3(.16,.21,.11),vec3(.38,.31,.21),fine),land);
+  gLand=land; gLandCol=amb*mix(mix(vec3(.16,.21,.11),vec3(.38,.31,.21),fine),vec3(.8,.84,.88)*(.9+.15*fine),ice*.9);
+  vec3 col=mix(amb*vec3(.05,.13,.24),gLandCol,land);
   col=mix(col,amb*(.95+.25*fine),cloud*.88);
   // 縁の霞: 低い高度では地上から見る地平線の色、高くなるほど大気の青
   vec3 hz=mix(skyBase(normalize(vec3(d.x,.02,d.z)))/1.15,mix(uZenith,vec3(.35,.6,1.)*dot(uMid,vec3(.4)),.5),smoothstep(15000.,60000.,h));

@@ -511,7 +511,7 @@ export class Fleet {
       const at = (a: number, v: THREE.Vector3) => v.set(s.cx + Math.cos(a) * s.r, s.h + Math.sin(a * 2 + s.ph) * 45, s.cz + Math.sin(a) * s.r * s.e)
       const a = s.ph + t * s.sp
       at(a, s.o.position)
-      s.o.lookAt(at(a - Math.sign(s.sp) * 0.02, q))
+      s.o.lookAt(at(a + Math.sign(s.sp) * 0.02, q)) // Object3D.lookAt は +Z を目標へ向けるので、少し先の位置を見る
     }
   }
 }

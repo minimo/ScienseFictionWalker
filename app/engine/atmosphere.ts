@@ -62,6 +62,7 @@ export const U = {
   uNoise: { value: null as THREE.Texture | null },
   /** 海岸線までの符号付き距離 */
   uCoast: { value: null as THREE.Texture | null },
+  uCoastK: { value: null as THREE.Texture | null },
   /** 道路の格子・線分（roads.ts）と、街灯の位置 */
   uRoadG: { value: null as THREE.Texture | null }, uRoadL: { value: null as THREE.Texture | null }, uLamp: { value: null as THREE.Texture | null },
   uRefl: { value: null as THREE.Texture | null },
@@ -332,6 +333,8 @@ export function setPreset(p: Preset) {
 }
 
 // ---- 光のにじみ（全ての灯りを 1 つの Points にまとめる） ----
+/** GlowField.add の blink に渡すと、6 秒周期で 3 秒点いて 3 秒消え、昼は消える（等明暗光） */
+export const ISO_6S = 100 + Math.PI / 3
 export class GlowField {
   pos: number[] = []; col: number[] = []; dat: number[] = []
   points!: THREE.Points
@@ -363,7 +366,8 @@ export class GlowField {
           float k=min(s/2.2,1.); gl_PointSize=clamp(s,2.2,480.);
           vec3 ins; vC=color*uGain*fogExt(wp,ins)*k*mix(.45,1.,uNight);
           if(dat.y<0.) vC*=smoothstep(.02,.25,uNight); // 街灯は昼に消える
-          if(dat.y>0.) vC*=.06+pow(max(sin(uTime*dat.y+position.x*.37),0.),14.);
+          if(dat.y>=100.) vC*=smoothstep(-.15,.15,sin(uTime*(dat.y-100.)))*smoothstep(.1,.4,uNight);
+          else if(dat.y>0.) vC*=.06+pow(max(sin(uTime*dat.y+position.x*.37),0.),14.);
         }`,
       fragmentShader: `varying vec3 vC; void main(){ float r=length(gl_PointCoord-.5)*2.; if(r>1.)discard;
         float f=1.-r; gl_FragColor=vec4(vC*(f*f*f*.32+exp(-r*r*70.)*1.1),1.); }`,

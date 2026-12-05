@@ -15,6 +15,7 @@ import { makeBusTerminal, makeTerminal } from './landmarks'
 import { AIRPORT_VIEW, makeAirport } from './airport'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
+import { makeKabira } from './kabira'
 import { CABIN, DOOR_IN, Tenders, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
@@ -22,7 +23,7 @@ import { Fleet } from './ships/fleet'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
-import { PlanarReflection, makeCoastTexture, makeGrass, makeTerrain, makeWater, updateGrass } from './terrain'
+import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makeTerrain, makeWater, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
 
 /** 影の中心を求める作業用 */
@@ -42,8 +43,8 @@ export const VIEWS: View[] = [
   { name: '真栄里ビーチ', sub: 'ターミナルの連絡船と夕日', x: -760, z: shore(-760) - 24, yaw: -1.45, pitch: 0.14, fov: 64, preset: 'sunset' },
   { name: '高架トラム', sub: '車窓から軌道塔を望む', x: 0, z: 0, yaw: 0, pitch: 0.02, fov: 56, preset: 'golden', tram: true },
   { name: '市街地', sub: '美崎町', x: 66, z: 306, yaw: 0.46, pitch: 0.12, fov: 62, preset: 'blue' },
-  { name: '川平湾', sub: '島の北西の入り江', x: 1500, z: 13558, yaw: 2.05, pitch: -0.05, fov: 60, preset: 'noon' },
-  { name: '平久保崎', sub: '島の最北端', x: -16052, z: 30080, yaw: 3.0, pitch: 0.02, fov: 60, preset: 'noon' },
+  { name: '川平湾', sub: '川平公園の展望台から', x: 1439, z: 13617, yaw: 2.1, pitch: -0.12, fov: 60, preset: 'noon' },
+  { name: '平久保崎', sub: '島の最北端', x: -16140, z: 29830, yaw: -2.6, pitch: -0.03, fov: 50, preset: 'noon' },
   { name: '石垣島上空', sub: '島の全景', x: -2500, z: -7000, yaw: 2.98, pitch: -0.82, fov: 66, preset: 'noon', alt: 19000 },
   { name: '730交差点', sub: '730記念碑', x: -41.6, z: 91.6, yaw: 4.15, pitch: -0.02, fov: 58, preset: 'noon', extra: true },
   { name: 'バスターミナル', sub: 'のりば', x: 49, z: 92, yaw: -1.5, pitch: 0.12, fov: 62, preset: 'golden', extra: true },
@@ -175,6 +176,7 @@ export class Engine {
     const roads = makeRoadTextures(), { lamps, texture } = placeLamps(density)
     U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
     U.uCoast.value = makeCoastTexture(yards)
+    U.uCoastK.value = makeKabiraTexture()
     const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra)
     const terrain = makeTerrain(spots)
     const v2 = VIEWS[1]!
@@ -183,7 +185,7 @@ export class Engine {
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
-    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeKabira(), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -761,9 +763,9 @@ export class Engine {
     if (on) this.tilt.setFromRotationMatrix(on.delta)
     else if (this.tilt.w < 1) this.tilt.slerp(new THREE.Quaternion(), 1 - Math.exp(-dt * 2))
     this.move(dt)
+    this.life.people(dt, this.cam)
     this.setSpace()
     this.rebake()
-    this.life.people(dt, this.cam)
     // 近景の影はカメラ周辺だけに落とす。範囲の中心は視点の前方 55 m だが、そこから 25 m 以上ずれたときだけ動かす
     // （見回すたびに影マップを動かすと、細い影の縁や床の影がちらつく）。動かすときは太陽から見た座標系でテクセル単位にそろえる
     const c = this.cam.position, d = U.uSunDir.value

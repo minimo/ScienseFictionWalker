@@ -1,13 +1,23 @@
 import * as THREE from 'three'
 import { U, patch, NOISE_GLSL, ATMOS_GLSL, REFL_GLSL } from './atmosphere'
 import { ROAD_GLSL } from './roads'
-import { SDF, SHORE_GLSL, TOWN, coast, height, rng, sdfData, shore, smooth } from './world'
+import { KSDF, LIGHTHOUSE, SDF, SHORE_GLSL, TOWN, coast, height, kbeachData, kisletData, ksdfData, rng, sdfData, shore, smooth } from './world'
 
 /** R = 海岸線までの距離（CPU 側の coast() と同じ格子）、G = 宅地の度合い */
 export function makeCoastTexture(houses: Float32Array) {
   const a = new Uint16Array(sdfData.length * 2)
   sdfData.forEach((v, i) => { a[i * 2] = THREE.DataUtils.toHalfFloat(v); a[i * 2 + 1] = THREE.DataUtils.toHalfFloat(Math.min(1, houses[i]!)) })
   const t = new THREE.DataTexture(a, SDF.w, SDF.h, THREE.RGFormat, THREE.HalfFloatType)
+  t.minFilter = t.magFilter = THREE.LinearFilter
+  t.needsUpdate = true
+  return t
+}
+
+/** 川平湾の細かい海岸線（r = 距離、g = 浜、b = 小島からの距離） */
+export function makeKabiraTexture() {
+  const a = new Uint16Array(ksdfData.length * 4), h = THREE.DataUtils.toHalfFloat
+  ksdfData.forEach((v, i) => { a[i * 4] = h(v); a[i * 4 + 1] = h(kbeachData[i]!); a[i * 4 + 2] = h(Math.min(500, Math.abs(kisletData[i]!))); a[i * 4 + 3] = h(1) })
+  const t = new THREE.DataTexture(a, KSDF.w, KSDF.h, THREE.RGBAFormat, THREE.HalfFloatType)
   t.minFilter = t.magFilter = THREE.LinearFilter
   t.needsUpdate = true
   return t
@@ -48,17 +58,29 @@ function groundMaterial() {
           field=mix(field,vec3(.030,.045,.018),smoothstep(.462,.486,max(f.x,f.y)));
           col=mix(col,field,smoothstep(220.,420.,d+(n3.a-.5)*200.)*smoothstep(52.,30.,p.y+(n3.a-.5)*40.)*step(.3,h21(floor(c/3.)+5.))*(1.-rock)); }
         // 宅地: 砂利と庭の草
-        float dens=texture2D(uCoast,((p.xz-vec2(${SDF.x0}.,${SDF.z0}.))/${SDF.s}.+.5)/vec2(${SDF.w}.,${SDF.h}.)).g; float yard=smoothstep(.12,.6,dens+(n2.a-.5)*.3);
+        float dens=texture2D(uCoast,((p.xz-vec2(${SDF.x0}.,${SDF.z0}.))/${SDF.s}.+.5)/vec2(${SDF.w}.,${SDF.h}.)).g; float yard=smoothstep(.12,.6,dens+(n2.a-.5)*.3)*smoothstep(80.,140.,length(p.xz-vec2(1420.,13650.))); // 川平公園は芝生
         col=mix(col,mix(grass,vec3(.17,.155,.135)*(.7+.5*n1.b),smoothstep(.38,.6,n2.a*.6+n3.a*.45+(dens-1.)*.16)),yard);
+        // 川平湾: 浜は白いサンゴ砂、小島は灰色の石灰岩
+        float kw=kabiraW(p.xz); vec3 kc=kw>0.?kabiraC(p.xz):vec3(0.,0.,500.);
+        float isle=kw*smoothstep(30.,6.,kc.b+(n2.a-.5)*10.);
+        vec3 coralSand=mix(vec3(.80,.78,.72),vec3(.92,.90,.84),n2.a)*(.82+.22*n1.b);
+        vec3 lime=mix(vec3(.20,.19,.17),vec3(.42,.40,.36),n2.b)*(.55+.6*n1.b)*(.75+.35*smoothstep(.3,.7,texture2D(uNoise,vec2(p.y*.4,(p.x+p.z)*.05)).a));
+        if(kw>0.&&d>0.){
+          col=mix(col,coralSand,smoothstep(.35,.75,kc.g+(n2.a-.5)*.3)*kw*(1.-isle));
+          col=mix(col,lime,isle*max(rock,smoothstep(6.,1.,d)));
+        }
         // 砂浜
         if(d<0.){
-          float edge=-48.+3.*sin((p.x+p.z)*.02+n3.r*9.);
+          float edge=mix(mix(-48.,-13.,kw),-2.,isle)+3.*sin((p.x+p.z)*.02+n3.r*9.)*(1.-isle);
           float swash=sin(uTime*.42+(p.x+p.z)*.013+n3.b*3.)*2.6;
           gWet=smoothstep(edge+13.,edge+3.+swash,d);
           vec3 sand=mix(vec3(.50,.45,.37),vec3(.62,.57,.48),n2.a)*(.8+.3*n1.b); gN*=.3;
+          sand=mix(sand,coralSand,kw);
           col=mix(sand,sand*.36,gWet);
           col=mix(col,vec3(.17,.17,.17)*(.7+.5*n1.a)*(1.-.25*lineAt(fract(p.x/3.)*3.,0.05,.04)),smoothstep(-5.4,-4.9,d)*port);
-          col=mix(col,grass,smoothstep(-16.,-3.,d+(n2.a-.5)*16.)*(1.-port));
+          col=mix(col,grass,smoothstep(-16.,-3.,d+(n2.a-.5)*16.)*(1.-port)*(1.-kw));
+          // 小島の根元は波に削られて、黒ずんだ岩がえぐれている
+          col=mix(col,mix(lime,lime*.35,smoothstep(-6.,-11.,d)),isle);
           gWet*=.9; gRough=mix(.95,.5,gWet);
         }
         // 実際の道路網
@@ -118,7 +140,7 @@ function groundMaterial() {
 export function makeTerrain(focus: { x: number; z: number }[]) {
   const g = new THREE.Group()
   const mat = groundMaterial()
-  const U0 = 12.5, ROOT = 128, T = 2 // 最小の辺長、根の大きさ（最小格子の個数）、描画単位（根の個数）
+  const U0 = 6.25, U1 = 12.5, ROOT = 256, T = 2 // 最小の辺長（平久保崎だけ）、ふだんの最小の辺長、根の大きさ（最小格子の個数）、描画単位（根の個数）
   const X0 = SDF.x0, Z0 = SDF.z0, nx = Math.floor((SDF.w * SDF.s) / (ROOT * U0)), nz = Math.floor((SDF.h * SDF.s) / (ROOT * U0)), W = nx * ROOT + 1
   const leaves: number[][][] = [], verts = new Map<number, number>(), pos: number[] = []
   const vert = (i: number, j: number) => {
@@ -142,10 +164,14 @@ export function makeTerrain(focus: { x: number; z: number }[]) {
     let f = 1e9
     for (const v of focus) f = Math.min(f, Math.hypot(v.x - x, v.z - z) - r)
     let want = d > 250 + r && height(x, z) < 12 ? 100 : 50
-    if (Math.abs(d + 25) < 45 + r) want = f < 3500 ? U0 : 25
+    if (Math.abs(d + 25) < 45 + r) want = f < 3500 ? U1 : 25
     if (x > -3200 && x < 2300 && z < 2800 && d > -60) want = Math.min(want, 25)
-    if (f < 800) want = U0
+    if (f < 800) want = U1
     else if (f < 2200) want = Math.min(want, 25)
+    // 平久保埼灯台の小丘と崖は細かく
+    if (d > -40 - r && Math.hypot(x - LIGHTHOUSE.x, z - LIGHTHOUSE.z) < 450 + r) want = U0
+    // 川平湾の岸と小島も
+    if (d > -60 - r && d < 120 + r && x > KSDF.x0 + 100 - r && x < KSDF.x0 + (KSDF.w - 1) * KSDF.s - 100 + r && z > KSDF.z0 + 100 - r && z < KSDF.z0 + (KSDF.h - 1) * KSDF.s - 100 + r) want = U0
     if (c > want) {
       const h = n / 2
       split(i, j, h, out); split(i + h, j, h, out); split(i, j + h, h, out); split(i + h, j + h, h, out)
@@ -281,9 +307,12 @@ export function makeWater() {
               +wv(p*vec2(.6,1.),.0052,vec2(.0016,.003))*.8+wv(p*vec2(.4,1.),.0011,vec2(.0006,.0005))*.5;
         float calm=smoothstep(.35,.7,texture2D(uNoise,p*vec2(.00022,.0007)).a);
         n*=mix(.5,1.,calm);
+        n*=1.-.55*kabiraBay(p);
         // 岸へ寄せる波
         float off=texture2D(uNoise,p*.0035).a*26.+texture2D(uNoise,p*.03).b*4.;
-        float ph=(d+off)*.115-uTime*.42; float near_=smoothstep(-230.,-60.,d)*smoothstep(-20.,-45.,d);
+        // 川平湾の内側は波が穏やか
+        float kw=kabiraW(p), kb=kabiraBay(p);
+        float ph=(d+off)*.115-uTime*.42; float near_=smoothstep(-230.,-60.,d)*smoothstep(-20.,-45.,d)*(1.-kb);
         float w=sin(ph); float crest=smoothstep(.55,1.,w);
         if(near_>0.) n-=normalize(vec2(coastD(p+vec2(4.,0.))-coastD(p-vec2(4.,0.)),coastD(p+vec2(0.,4.))-coastD(p-vec2(0.,4.)))+1e-4)*cos(ph)*near_*.42;
         vec3 N=normalize(vec3(-n.x*.42,1.,-n.y*.42));
@@ -299,6 +328,19 @@ export function makeWater() {
         float rn=texture2D(uNoise,p*.00042).a, reef=-520.-620.*rn, lag=smoothstep(reef-160.,reef+120.,d);
         float coral=smoothstep(.5,.68,texture2D(uNoise,p*.0045).a*.6+texture2D(uNoise,p*.021).b*.45)*smoothstep(-70.,-190.,d);
         deep+=amb*mix(vec3(.02,.27,.29),vec3(.015,.11,.12),coral)*lag+uSunCol*vec3(.004,.030,.028)*lag*(1.-.6*coral);
+        // 川平湾: 白い砂地の浅瀬はエメラルド、潮の通る筋は青く、サンゴと海草の所は暗い
+        if(kw>0.){
+          float bar=texture2D(uNoise,p*.0021).a*.65+texture2D(uNoise,p*.0085).b*.35;
+          float dep=smoothstep(-6.,-95.,d+(bar-.5)*110.);
+          float isleN=smoothstep(40.,8.,kabiraC(p).b);
+          vec3 sh=amb*vec3(.30,.78,.66)+uSunCol*vec3(.06,.13,.11);
+          vec3 md=amb*vec3(.05,.48,.50)+uSunCol*vec3(.012,.06,.06);
+          vec3 ch=uSea*amb*1.3+amb*vec3(.02,.16,.24);
+          vec3 kc=mix(sh,md,smoothstep(0.,.55,dep)); kc=mix(kc,ch,smoothstep(.55,1.,dep));
+          float patchy=smoothstep(.55,.72,texture2D(uNoise,p*.006).a*.6+texture2D(uNoise,p*.027).b*.45)*smoothstep(.1,.5,dep);
+          kc=mix(kc,kc*vec3(.45,.55,.5),max(patchy,isleN*.5));
+          deep=mix(deep,kc,kw*smoothstep(-260.,-120.,d));
+        }
         vec3 col=mix(deep,ref,fr);
         // 太陽のきらめき
         vec3 H=normalize(V+uSunDir); float sp=pow(max(dot(N,H),0.),420.)*22.+pow(max(dot(N,H),0.),60.)*.5;
@@ -306,13 +348,14 @@ export function makeWater() {
         // 泡
         float fn=texture2D(uNoise,p*.09+vec2(0.,uTime*.01)).b, fn2=texture2D(uNoise,p*.021).b;
         float foam=crest*near_*smoothstep(.42,.72,fn+fn2*.45)*smoothstep(.3,.6,texture2D(uNoise,p*vec2(.004,.001)).a+.12);
-        float edge=-48.+3.*sin((p.x+p.y)*.02); float sw=sin(uTime*.42+(p.x+p.y)*.013)*2.6;
-        foam+=smoothstep(5.,0.,abs(d-(edge+sw-2.)))*smoothstep(.36,.62,fn+fn2*.3)*.9;
+        float isleW=kw>0.?kw*smoothstep(30.,6.,kabiraC(p).b):0.;
+        float edge=mix(mix(-48.,-13.,kw),-3.,isleW)+3.*sin((p.x+p.y)*.02)*(1.-isleW); float sw=sin(uTime*.42+(p.x+p.y)*.013)*2.6*(1.-.7*kb);
+        foam+=smoothstep(5.,0.,abs(d-(edge+sw-2.)))*smoothstep(.36,.62,fn+fn2*.3)*.9*(1.-.6*kb);
         foam+=smoothstep(.0,.5,w*.5)*near_*smoothstep(.62,.85,fn+fn2*.3)*.35;
         // 礁縁で砕ける波
         foam+=smoothstep(70.,0.,abs(d-reef+30.*sin(uTime*.2+p.x*.004)))*smoothstep(.5,.78,fn2+fn*.3)*.8;
         // 沖の白波
-        foam+=smoothstep(.80,.95,texture2D(uNoise,p*vec2(.004,.012)+uTime*vec2(.0008,.003)).b+.12*fn)*.3*smoothstep(-150.,-600.,d);
+        foam+=smoothstep(.80,.95,texture2D(uNoise,p*vec2(.004,.012)+uTime*vec2(.0008,.003)).b+.12*fn)*.3*smoothstep(-150.,-600.,d)*(1.-kb);
         col=mix(col,amb*.85+uSunCol*.16,clamp(foam,0.,.9));
         vec3 ins; vec3 ex=fogExt(vWP,ins); col=col*ex+ins*(1.-ex);
         // 高空では平らな海を、球として描く地球につなぐ（島の礁池の周りだけは残す）

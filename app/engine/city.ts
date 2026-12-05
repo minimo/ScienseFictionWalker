@@ -1,10 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { patch, type GlowField } from './atmosphere'
+import { ISO_6S, patch, type GlowField } from './atmosphere'
 import { cullers } from './lod'
 import { barkMaterial, coconuts, leafMaterial, palmCrown, treeModels } from './plants'
 import { onStrip, roadGap, type Lamp } from './roads'
-import { addCollider, airfield, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
+import { addCollider, airfield, LIGHTHOUSE, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
 
 export const simpleMat = (color: number, rough = 0.8, metal = 0, key = 'simple') =>
   patch(new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }), { key, lamps: true })
@@ -240,21 +240,118 @@ export function makeStreetProps(glow: GlowField, lamps: Lamp[]) {
   }
   ring(50, 50.4, 0x8cc8ff, 2.2); ring(20, 20.5, 0xffb268, 2.4); ring(12, 12.12, 0xffb268, 1.6)
 
-  // 平久保埼灯台
-  {
-    const x = -16040, z = 30148, y = height(x, z), white = simpleMat(0xe8e6e0, 0.7)
-    const t = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.5, 13, 24).translate(0, 5.5, 0), white), k = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 2, 16), glowMat(0xffe6b0, 3)), c = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 8, 0, 6.3, 0, 1.6), white)
-    t.position.set(x, y, z); k.position.set(x, y + 13, z); c.position.set(x, y + 14, z)
-    t.castShadow = true
-    g.add(t, k, c)
-    glow.add(x, y + 13, z, 0xffe6b0, 26, 2, 0.9)
-    addCollider(x, z, 5, 5)
-  }
+  g.add(makeLighthouse(glow))
   // 沖の小舟の灯
   for (let i = 0; i < 420; i++) {
     const x = -9000 + r() * 18000, z = 2500 - r() * 11000
     if (coast(x, z) > -250 || Math.hypot(x - PIER.x, z - PIER.padZ) < 600) continue
     glow.add(x, 5, z, r() < 0.7 ? 0xffb468 : 0xffffff, 8, 1.6)
   }
+  return g
+}
+
+/** 平久保埼灯台: 白色の円塔（コンクリート造、地上から塔頂まで 13 m）、回廊、灯室、気象観測の柱。
+ *  灯質は等明暗白光（明 3 秒・暗 3 秒、全方位）で、夜だけ点く */
+function makeLighthouse(glow: GlowField) {
+  const { x, z, y: y0 } = LIGHTHOUSE, g = new THREE.Group(), t = new THREE.Group()
+  g.position.set(x, y0, z)
+  /** 下の寸法は塔頂（通風球の上）が 16.1 になる大きさで描き、13 m に縮める */
+  const S = 13 / 16.1
+  t.scale.setScalar(S)
+  g.add(t)
+  const parts = new Map<THREE.Material, THREE.BufferGeometry[]>()
+  const put = (mat: THREE.Material, geo: THREE.BufferGeometry) => { const l = parts.get(mat) ?? []; l.push(geo); parts.set(mat, l) }
+  // 外壁: 根元の土汚れと、回廊の下から垂れる雨だれ
+  const white = patch(new THREE.MeshStandardMaterial({ color: 0xeceae4, roughness: 0.75 }), {
+    key: 'lhwall',
+    color: `{ float h=(vWP.y-(${y0.toFixed(2)}))/${S.toFixed(4)}, a=atan(vWP.z-(${z.toFixed(1)}),vWP.x-(${x.toFixed(1)}));
+      float streak=vn(vec2(a*14.,h*.08))*smoothstep(11.6,9.,h)*smoothstep(4.,9.,h);
+      diffuseColor.rgb*=(1.-.2*smoothstep(1.6,.3,h)*(.6+.4*vn(vec2(a*6.,h*3.))))*(1.-.1*streak)*(.96+.06*vn(vec2(a*30.,h*2.))); }`,
+  })
+  const concrete = simpleMat(0x8e8a82, 0.95, 0, 'lhcon')
+  const frame = simpleMat(0xc9cdcf, 0.45, 0.6, 'lhframe')
+  const dark = simpleMat(0x2a3034, 0.5, 0.5, 'lhdark')
+  const door = simpleMat(0x3e5a52, 0.55, 0.3, 'lhdoor')
+  const glass = patch(new THREE.MeshStandardMaterial({ color: 0x1a2a30, roughness: 0.04, metalness: 0.5, transparent: true, opacity: 0.38, depthWrite: false }), {
+    key: 'lhglass', emis: 'totalEmissiveRadiance+=vec3(1.,.96,.9)*smoothstep(.1,.5,uNight)*smoothstep(-.15,.15,sin(uTime*1.0472))*.35;',
+  })
+  // LED 灯器: 昼は消えて乳白色、夜は 3 秒ごとに点いて消える
+  const lens = patch(new THREE.MeshBasicMaterial({ color: 0xffffff }), {
+    key: 'lhled', color: 'diffuseColor.rgb=mix(vec3(.62,.64,.62),vec3(4.,3.9,3.6)*smoothstep(-.15,.15,sin(uTime*1.0472)),smoothstep(.1,.4,uNight));',
+  })
+  const C = (rt: number, rb: number, h: number, y: number, n = 32, open = false) => new THREE.CylinderGeometry(rt, rb, h, n, 1, open).translate(0, y + h / 2, 0)
+  const B = (sx: number, sy: number, sz: number, px: number, py: number, pz: number, ry = 0) => new THREE.BoxGeometry(sx, sy, sz).rotateY(ry).translate(px, py, pz)
+
+  // 台座（斜面に埋める）と塔
+  put(concrete, C(3.3, 3.6, 1.6, -1.2, 40))
+  put(concrete, C(3.1, 3.3, 0.12, 0.4, 40))
+  const H0 = 0.5, H1 = 11.4, R0 = 2.35, R1 = 1.78, rAt = (h: number) => R0 + (R1 - R0) * (h - H0) / (H1 - H0)
+  put(white, C(R1, R0, H1 - H0, H0, 40))
+  // 回廊を支える張り出しと床、手すり
+  put(white, C(2.62, R1, 0.75, H1 - 0.35, 40))
+  put(white, C(2.68, 2.68, 0.2, H1 + 0.4, 40))
+  const GY = H1 + 0.6, RR = 2.56
+  for (let i = 0; i < 28; i++) { const a = (i / 28) * Math.PI * 2; put(frame, B(0.05, 1.05, 0.05, Math.cos(a) * RR, GY + 0.52, Math.sin(a) * RR)) }
+  for (const h of [0.5, 1.05]) put(frame, new THREE.TorusGeometry(RR, h > 1 ? 0.045 : 0.03, 6, 64).rotateX(Math.PI / 2).translate(0, GY + h, 0))
+  // 灯室: 腰壁、ガラス、縦桟、屋根、通風球、避雷針
+  put(white, C(1.36, 1.42, 0.9, GY, 32))
+  const LG = GY + 0.9, LH = 1.75, LR = 1.22
+  put(glass, C(LR, LR, LH, LG, 12, true))
+  for (let i = 0; i < 12; i++) { const a = ((i + 0.5) / 12) * Math.PI * 2; put(frame, B(0.07, LH, 0.07, Math.cos(a) * LR * 0.97, LG + LH / 2, Math.sin(a) * LR * 0.97, -a)) }
+  for (const h of [0, LH * 0.5, LH]) put(frame, C(LR + 0.04, LR + 0.04, 0.07, LG + h - 0.035, 12, true))
+  put(frame, C(1.45, 1.45, 0.08, LG + LH, 32))
+  put(frame, C(0.3, 1.42, 0.7, LG + LH + 0.08, 32))
+  put(frame, C(0.22, 0.3, 0.18, LG + LH + 0.78, 16))
+  put(frame, new THREE.SphereGeometry(0.26, 16, 10).translate(0, LG + LH + 1.18, 0))
+  put(dark, C(0.022, 0.03, 1.3, LG + LH + 1.4, 6))
+  // 灯器: 台と、LED を縦に並べた円筒
+  put(dark, C(0.28, 0.36, 0.55, LG, 12))
+  put(lens, C(0.3, 0.3, 0.7, LG + 0.6, 16))
+  put(dark, C(0.34, 0.34, 0.06, LG + 1.3, 16))
+  // 気象観測の柱（風向・風速計）: 回廊の北東の手すりに立てる
+  {
+    const a = Math.PI * 0.3, mx = Math.cos(a) * (RR - 0.12), mz = Math.sin(a) * (RR - 0.12)
+    put(frame, C(0.04, 0.05, 3.4, GY, 8).translate(mx, 0, mz))
+    put(frame, B(0.12, 0.12, 0.62, mx, GY + 3.45, mz))
+    put(frame, B(0.02, 0.32, 0.22, mx, GY + 3.5, mz - 0.33))
+    put(dark, new THREE.CylinderGeometry(0.2, 0.2, 0.015, 12).rotateX(Math.PI / 2).translate(mx, GY + 3.45, mz + 0.33))
+    put(frame, C(0.03, 0.03, 0.6, GY + 2.6, 6).rotateZ(Math.PI / 2).translate(mx, GY + 2.9, mz))
+    put(dark, new THREE.SphereGeometry(0.05, 8, 6).translate(mx + 0.3, GY + 2.9, mz))
+  }
+  // 入口（見物の来る南側）: 張り出しの玄関、扉、庇
+  const PZ = -R0 - 0.55
+  put(white, B(2.0, 2.7, 1.5, 0, H0 + 1.35, PZ + 0.35))
+  put(white, B(2.5, 0.14, 1.9, 0, H0 + 2.77, PZ + 0.15))
+  put(door, B(0.95, 2.0, 0.06, 0, H0 + 1.0, PZ - 0.42))
+  put(dark, B(0.06, 0.06, 0.06, 0.3, H0 + 1.0, PZ - 0.47))
+  put(concrete, B(1.6, 0.18, 0.7, 0, H0 - 0.09, PZ - 0.75))
+  // 階段の明かり取り（らせん状にずらす）
+  ;[[3.4, -1.9], [5.9, -0.6], [8.4, 0.7], [6.4, 2.5]].forEach(([h, a]) => {
+    const r = rAt(h!) - 0.02, ry = -a! - Math.PI / 2
+    put(dark, B(0.32, 0.72, 0.08, Math.cos(a!) * r, h!, Math.sin(a!) * r, ry))
+    put(white, B(0.46, 0.08, 0.16, Math.cos(a!) * (r + 0.04), h! - 0.4, Math.sin(a!) * (r + 0.04), ry))
+  })
+  for (const [mat, geos] of parts) {
+    const m = new THREE.Mesh(mergeGeometries(geos.map(q => q.index ? q.toNonIndexed() : q)), mat)
+    m.castShadow = mat !== glass && mat !== lens; m.receiveShadow = true
+    if (mat === glass) m.renderOrder = 2
+    t.add(m)
+  }
+  // 敷地を囲む低い塀（入口は空ける）
+  const wall: THREE.Matrix4[] = []
+  for (let i = 0; i < 64; i++) {
+    const a = ((i + 0.5) / 64) * Math.PI * 2
+    if (Math.abs(Math.sin(a) + 1) < 0.02) continue
+    const wx = Math.cos(a) * 8, wz = Math.sin(a) * 8
+    wall.push(M4(wx, height(x + wx, z + wz) - y0 + 0.1, wz, 0.22, 1.2, 8 * Math.PI * 2 / 64 + 0.05, -a))
+  }
+  g.add(instanced(new THREE.BoxGeometry(1, 1, 1), white, wall, true))
+
+  // 灯火標高: 平均海面から 74 m（ここの地形ではもう少し高くなる）
+  const ly = y0 + (LG + 0.95) * S
+  glow.add(x, ly, z, 0xfff6ea, 4, 2.4, ISO_6S)
+  glow.add(x, ly, z, 0xfff6ea, 34, 1.6, ISO_6S)
+  addCollider(x, z, 4.4, 4.4)
+  addCollider(x, z + PZ * S - 0.2, 2.2, 1.8)
   return g
 }

@@ -1,6 +1,8 @@
 // ワールドの形状定義。石垣島を実寸で置く（東 = -X、西 = +X、北 = +Z、南の海 = -Z。単位はメートル）。
 // 市街は「海岸線からの距離 d = z - shore(x)」、それ以外は海岸線ポリゴンからの符号付き距離 d（陸が正）で扱う。
 import { AIRPORT_DATA } from './airport-data'
+import { CAPE } from './cape-data'
+import { BEACHES, ISLETS, KABIRA } from './kabira-data'
 import { COAST, DEM, SHORE_NODES, SHORE_STEP, SHORE_X0 } from './island-data'
 
 export const STREET_Y = 4
@@ -129,9 +131,9 @@ export const coastRings = COAST.map(c => new Int16Array(bytes(c).buffer))
 
 /** 海岸線からの符号付き距離の格子（陸が正） */
 export const SDF = { x0: -21000, z0: -5500, s: 50, w: 640, h: 770 }
-export const sdfData = /* @__PURE__ */ buildSdf()
-function buildSdf() {
-  const { x0, z0, s, w, h } = SDF
+export const sdfData = /* @__PURE__ */ buildSdf(SDF, coastRings)
+interface Grid { x0: number; z0: number; s: number; w: number; h: number }
+function buildSdf({ x0, z0, s, w, h }: Grid, rings: Int16Array[]) {
   const ax: number[] = [], az: number[] = [], bx: number[] = [], bz: number[] = []
   const near = new Int32Array(w * h).fill(-1), dist = new Float32Array(w * h).fill(1e9), inside = new Uint8Array(w * h)
   const test = (c: number, i: number, j: number, k: number) => {
@@ -140,7 +142,7 @@ function buildSdf() {
     const q = Math.hypot(px - ax[k]! - ux * t, pz - az[k]! - uz * t)
     if (q < dist[c]!) { dist[c] = q; near[c] = k }
   }
-  for (const r of coastRings) {
+  for (const r of rings) {
     const n = r.length / 2
     for (let e = 0; e < n; e++) {
       const f = (e + 1) % n, k = ax.length
@@ -148,7 +150,7 @@ function buildSdf() {
       // 線分のまわりの格子点は直接計算する
       const i0 = Math.floor((Math.min(ax[k]!, bx[k]!) - x0) / s) - 1, i1 = Math.ceil((Math.max(ax[k]!, bx[k]!) - x0) / s) + 1
       const j0 = Math.floor((Math.min(az[k]!, bz[k]!) - z0) / s) - 1, j1 = Math.ceil((Math.max(az[k]!, bz[k]!) - z0) / s) + 1
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) test(j * w + i, i, j, k)
+      for (let j = Math.max(0, j0); j <= Math.min(h - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(w - 1, i1); i++) test(j * w + i, i, j, k)
       // 内外判定（走査線との交差で反転）
       if (az[k] !== bz[k]) for (let j = Math.max(0, j0); j <= j1; j++) {
         const pz = z0 + j * s
@@ -172,6 +174,35 @@ function buildSdf() {
   return dist.map((v, c) => (inside[c] ? v : -v))
 }
 
+/** 川平湾: 2 ha 未満の小島と浜（build-kabira.py） */
+export const isletRings = ISLETS.map(c => new Int16Array(bytes(c).buffer))
+const beachRings = BEACHES.map(c => new Int16Array(bytes(c).buffer))
+/** 川平湾だけ細かい海岸線の格子（4 m）。小島もここで初めて陸になる */
+export const KSDF = { x0: KABIRA.x0, z0: KABIRA.z0, s: 4, w: Math.floor(((KABIRA.w - 1) * KABIRA.s) / 4) + 1, h: Math.floor(((KABIRA.h - 1) * KABIRA.s) / 4) + 1 }
+export const ksdfData = /* @__PURE__ */ buildSdf(KSDF, [...coastRings, ...isletRings])
+/** 川平湾の小島（マジバナリを含む）からの距離。小島の水際は砂浜でなく岩にする */
+export const kisletData = /* @__PURE__ */ buildSdf(KSDF, [...isletRings, ...coastRings.slice(1).filter(r => r.every((v, i) => (i % 2 ? v > KSDF.z0 && v < KSDF.z0 + (KSDF.h - 1) * KSDF.s : v > KSDF.x0 && v < KSDF.x0 + (KSDF.w - 1) * KSDF.s)))])
+/** 川平湾の浜の格子（1 = 砂浜） */
+export const kbeachData = /* @__PURE__ */ (() => {
+  const { x0, z0, s, w, h } = KSDF, a = new Float32Array(w * h)
+  for (const r of beachRings) {
+    const n = r.length / 2
+    for (let j = 0; j < h; j++) {
+      const pz = z0 + j * s
+      for (let e = 0; e < n; e++) {
+        const ax = r[e * 2]!, az = r[e * 2 + 1]!, bx = r[((e + 1) % n) * 2]!, bz = r[((e + 1) % n) * 2 + 1]!
+        if ((az <= pz) === (bz <= pz)) continue
+        const x = ax + ((bx - ax) * (pz - az)) / (bz - az)
+        for (let i = Math.max(0, Math.ceil((x - x0) / s)); i < w; i++) a[j * w + i] = 1 - a[j * w + i]!
+      }
+    }
+  }
+  return a
+})()
+const KX1 = KSDF.x0 + (KSDF.w - 1) * KSDF.s, KZ1 = KSDF.z0 + (KSDF.h - 1) * KSDF.s
+/** 川平湾の細かい海岸線を使う度合い（縁の 120 m で粗い格子へ移る） */
+export const kabiraW = (x: number, z: number) => smooth(KSDF.x0, KSDF.x0 + 120, x) * smooth(KX1, KX1 - 120, x) * smooth(KSDF.z0, KSDF.z0 + 120, z) * smooth(KZ1, KZ1 - 120, z)
+
 const grid = (a: ArrayLike<number>, w: number, h: number, u: number, v: number) => {
   u = clamp(u, 0, w - 1.001); v = clamp(v, 0, h - 1.001)
   const i = Math.floor(u), j = Math.floor(v), k = j * w + i
@@ -183,14 +214,24 @@ const townW = (x: number, a: number) => smooth(TOWN.x0, TOWN.x0 + 60, x) * smoot
 /** 海岸線からの符号付き距離（陸が正） */
 export function coast(x: number, z: number) {
   const a = z - shore(x), w = townW(x, a)
-  return w >= 1 ? a : lerp(grid(sdfData, SDF.w, SDF.h, (x - SDF.x0) / SDF.s, (z - SDF.z0) / SDF.s), a, w)
+  if (w >= 1) return a
+  let d = grid(sdfData, SDF.w, SDF.h, (x - SDF.x0) / SDF.s, (z - SDF.z0) / SDF.s)
+  const k = kabiraW(x, z)
+  if (k > 0) d = lerp(d, grid(ksdfData, KSDF.w, KSDF.h, (x - KSDF.x0) / KSDF.s, (z - KSDF.z0) / KSDF.s), k)
+  return lerp(d, a, w)
 }
 /** 街路のある範囲か */
 export const inTown = (x: number) => x > TOWN.sx0 && x < TOWN.sx1
 
 /** GLSL 側の海岸線（shore・coast と同一式） */
 export const SHORE_GLSL = /* glsl */ `
-uniform sampler2D uCoast;
+uniform sampler2D uCoast,uCoastK;
+/** 川平湾の細かい海岸線を使う度合い */
+float kabiraW(vec2 p){ return smoothstep(${KSDF.x0.toFixed(1)},${(KSDF.x0 + 120).toFixed(1)},p.x)*smoothstep(${KX1.toFixed(1)},${(KX1 - 120).toFixed(1)},p.x)*smoothstep(${KSDF.z0.toFixed(1)},${(KSDF.z0 + 120).toFixed(1)},p.y)*smoothstep(${KZ1.toFixed(1)},${(KZ1 - 120).toFixed(1)},p.y); }
+/** 川平湾の細かい海岸線の格子: r = 海岸線からの距離、g = 浜、b = 小島からの距離 */
+vec3 kabiraC(vec2 p){ return texture2D(uCoastK,((p-vec2(${KSDF.x0.toFixed(1)},${KSDF.z0.toFixed(1)}))/${KSDF.s.toFixed(1)}+.5)/vec2(${KSDF.w}.,${KSDF.h}.)).rgb; }
+/** 湾の内側（波が穏やかでエメラルド色の所） */
+float kabiraBay(vec2 p){ return smoothstep(650.,800.,p.x)*smoothstep(2000.,1850.,p.x)*smoothstep(12650.,12800.,p.y)*smoothstep(14150.,13900.,p.y); }
 const float SN[${SHORE_NODES.length}]=float[${SHORE_NODES.length}](${SHORE_NODES.map(n => n.toFixed(1)).join(',')});
 float shoreZ(float x){
   float t=clamp((x-(${SHORE_X0.toFixed(1)}))/${SHORE_STEP.toFixed(1)},1.,${(SHORE_NODES.length - 2.001).toFixed(3)}); int i=int(t); float f=t-float(i), g=1.-f;
@@ -200,25 +241,56 @@ float inTown(float x){ return step(${TOWN.sx0.toFixed(1)},x)*step(x,${TOWN.sx1.t
 float coastD(vec2 p){
   float a=p.y-shoreZ(p.x);
   float w=smoothstep(0.,60.,p.x-(${TOWN.x0.toFixed(1)}))*smoothstep(0.,60.,${TOWN.x1.toFixed(1)}-p.x)*(1.-smoothstep(1800.,2600.,a));
-  return mix(texture2D(uCoast,((p-vec2(${SDF.x0.toFixed(1)},${SDF.z0.toFixed(1)}))/${SDF.s.toFixed(1)}+.5)/vec2(${SDF.w}.,${SDF.h}.)).r,a,w);
+  float d=texture2D(uCoast,((p-vec2(${SDF.x0.toFixed(1)},${SDF.z0.toFixed(1)}))/${SDF.s.toFixed(1)}+.5)/vec2(${SDF.w}.,${SDF.h}.)).r;
+  float k=kabiraW(p); if(k>0.) d=mix(d,kabiraC(p).r,k);
+  return mix(d,a,w);
 }`
 
 const demM = Float32Array.from(bytes(DEM.data), v => (v / 255) ** 2 * 530)
 /** 実際の標高（国土地理院の標高タイルを間引いたもの） */
 const elevation = (x: number, z: number) => grid(demM, DEM.w, DEM.h, (x - DEM.x0) / DEM.s, (z - DEM.z0) / DEM.s)
 
+/** 細かい標高格子（国土地理院 5 m）。縁の 120 m で粗い格子へ移る */
+// cliff: 海岸線から何 m で標高どおりの高さになるか（川平湾の小島は切り立っている）
+const patches = [{ ...CAPE, cliff: 20 }, { ...KABIRA, cliff: 3 }].map(p => ({ ...p, m: Float32Array.from(bytes(p.data), v => v * p.unit), x1: p.x0 + (p.w - 1) * p.s, z1: p.z0 + (p.h - 1) * p.s }))
+type Patch = (typeof patches)[number]
+const patchW = (p: Patch, x: number, z: number) => smooth(p.x0, p.x0 + 120, x) * smooth(p.x1, p.x1 - 120, x) * smooth(p.z0, p.z0 + 120, z) * smooth(p.z1, p.z1 - 120, z)
+const patchElev = (p: Patch, x: number, z: number) => grid(p.m, p.w, p.h, (x - p.x0) / p.s, (z - p.z0) / p.s)
+/** 平久保埼灯台（北緯 24°36′32″ 東経 124°18′54″ の小丘の頂）。y は足元を均した高さ */
+export const LIGHTHOUSE = { x: -15998, z: 30067, y: patchElev(patches[0]!, -15998, 30067) }
+NO_TREES.push({ x: LIGHTHOUSE.x, z: LIGHTHOUSE.z, r: 60 }) // 灯台の丘は草地
+/** 細かい標高の陸の高さ（海際の崖も残す） */
+const fine = (p: Patch, x: number, z: number, d: number) => {
+  const y = STREET_Y + Math.max(0, patchElev(p, x, z) - STREET_Y) * smooth(0, p.cliff, d)
+  return p === patches[0] ? lerp(y, LIGHTHOUSE.y, smooth(16, 7, Math.hypot(x - LIGHTHOUSE.x, z - LIGHTHOUSE.z))) : y
+}
+
 /** 地形の高さ */
 export function height(x: number, z: number) {
   const d = coast(x, z)
-  if (d <= -5) return Math.max(-14, 2.5 + (d + 5) * 0.054)
+  // 川平湾は砂浜が狭く、すぐ深くなる。小島の根元は切り立っていて、すぐ水に入る
+  const kw = d < 0 ? kabiraW(x, z) : 0
+  if (kw > 0) {
+    const isle = kw * smooth(30, 6, Math.abs(grid(kisletData, KSDF.w, KSDF.h, (x - KSDF.x0) / KSDF.s, (z - KSDF.z0) / KSDF.s)))
+    if (isle > 0) {
+      const y = d <= -5 ? Math.max(-14, 2.5 + (d + 5) * lerp(0.054, 0.25, kw)) : lerp(2.5, STREET_Y, (d + 5) / 5)
+      return lerp(y, Math.max(-14, STREET_Y + d * 1.6), isle)
+    }
+  }
+  if (d <= -5) return Math.max(-14, 2.5 + (d + 5) * lerp(0.054, 0.25, kw))
   if (d < 0) return lerp(2.5, STREET_Y, (d + 5) / 5)
   const flat = smooth(TOWN.x0 - 700, TOWN.x0, x) * smooth(TOWN.x1 + 700, TOWN.x1, x) * smooth(TOWN.depth + 260, TOWN.depth, z - shore(x))
   if (flat >= 1) return STREET_Y
+  // 平久保崎と川平湾は細かい標高を使う
+  let pw = 0, pf: Patch | undefined
+  for (const p of patches) { const w = patchW(p, x, z); if (w > 0) { pw = w; pf = p; break } }
+  if (pf && pw >= 1) return fine(pf, x, z, d)
   const e = Math.max(0, elevation(x, z) - STREET_Y) * (1 - flat) * smooth(0, 160, d)
   // 標高格子より細かい起伏を足す
   // 市街は道路と建物が乗るので、標高格子のまま滑らかにしておく
   const town = smooth(-3600, -2900, x) * smooth(2600, 1900, x) * smooth(3000, 2300, z)
-  const y = STREET_Y + e + (1 - town) * (e > 1 ? Math.min(e, 110) * 0.3 * (fbm(x * 0.005, z * 0.005, 5) - 0.48) : 0)
+  let y = STREET_Y + e + (1 - town) * (e > 1 ? Math.min(e, 110) * 0.3 * (fbm(x * 0.005, z * 0.005, 5) - 0.48) : 0)
+  if (pf) y = lerp(y, fine(pf, x, z, d), pw)
   const f = airfield(x, z)
   return f > 0 ? lerp(y, AIRPORT.y, f) : y
 }

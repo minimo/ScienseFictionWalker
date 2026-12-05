@@ -196,7 +196,8 @@ export function makeStreetProps(glow: GlowField, lamps: Lamp[]) {
     vertPre: 'transformed.y+=sin(uTime*1.3+instanceMatrix[3].x+position.x*.7)*.05*length(position.xz); transformed.x+=sin(uTime*2.1+position.z+instanceMatrix[3].x)*.03*length(position.xz);',
   })
   const fronds = instanced(palmCrown(true), leaf, palms, true), frondsFar = instanced(palmCrown(false), leaf, palms, true), stems = instanced(trunk, barkMaterial(0xcfc6b8), trunks, true), nuts = instanced(coconuts(), simpleMat(0x6b6a2c, 0.7), palms, true)
-  cullers.add(fronds, 70); cullers.add(frondsFar, 900, false, 70); cullers.add(stems, 900); cullers.add(nuts, 120)
+  // 40 m より先は小葉が 1 画素を切ってまだらに崩れるので、面の葉に替える
+  cullers.add(fronds, 40); cullers.add(frondsFar, 900, false, 40); cullers.add(stems, 900); cullers.add(nuts, 120)
   g.add(fronds, frondsFar, stems, nuts)
 
   // 桟橋と発着場

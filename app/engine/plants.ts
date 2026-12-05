@@ -138,11 +138,29 @@ export const pineGeometry = () => cards([[0, 0, 0, 0.8, 0.75]], 80, 0.95, 'needl
 
 /** 椰子の葉。羽状の小葉を 1 枚ずつ作る */
 export function palmCrown(fine: boolean) {
-  const r = rng(55), l: THREE.BufferGeometry[] = [], F = fine ? 19 : 13, N = fine ? 30 : 11
+  const r = rng(55), l: THREE.BufferGeometry[] = [], F = fine ? 19 : 15, N = fine ? 30 : 18
   for (let f = 0; f < F; f++) {
     const a = f * 2.39996, up = 1.15 - (f / F) * 1.5 + (r() - 0.5) * 0.12, L = 3.1 + r() * 0.7, pos: number[] = [], nor: number[] = [], pts: THREE.Vector3[] = []
     for (let i = 0, x = 0, y = 0; i <= N; i++) { const t = i / N, e = up - t * t * 1.7; pts.push(new THREE.Vector3(x, y, 0)); x += (Math.cos(e) * L) / N; y += (Math.sin(e) * L) / N }
     const tri = (p: THREE.Vector3, q: THREE.Vector3, s: THREE.Vector3) => { const n = q.clone().sub(p).cross(s.clone().sub(p)).normalize(); if (n.y < 0) n.negate(); pos.push(...p.toArray(), ...q.toArray(), ...s.toArray()); for (let i = 0; i < 3; i++) nor.push(n.x, n.y + 0.25, n.z) }
+    if (!fine) {
+      // 遠景: 小葉を 1 枚ずつ作ると数画素のくさびがちらつくので、葉軸から垂れる小葉の列を左右 1 枚ずつのなめらかな面にする
+      const row = (i: number, s: number) => {
+        const p = pts[i]!, d = pts[Math.min(i + 1, N)]!.clone().sub(pts[Math.max(i - 1, 0)]!).normalize(), t = i / N
+        const w = (0.28 + 0.62 * Math.sin(Math.PI * Math.min(1, t * 0.88 + 0.1))) * Math.min(1, t * 6) * (1 - 0.85 * Math.max(0, t - 0.85) / 0.15)
+        const k = i % 2 ? 0.78 : 1 // 外縁を互い違いに引っ込め、小葉の先が並ぶ羽状の縁にする
+        const tip = p.clone().addScaledVector(d, w * 0.42 * k).add(new THREE.Vector3(0, -w * 0.38 * k, s * w * 0.93 * k))
+        return [p, p.clone().lerp(tip, 0.5).add(new THREE.Vector3(0, w * 0.1, 0)), tip] as const
+      }
+      for (const s of [-1, 1]) for (let i = 0; i < N; i++) {
+        const a = row(i, s), b = row(i + 1, s)
+        for (let j = 0; j < 2; j++) { tri(a[j]!, b[j]!, a[j + 1]!); tri(b[j]!, b[j + 1]!, a[j + 1]!) }
+      }
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+      l.push(g.rotateY(a))
+      continue
+    }
     for (let i = 1; i < N; i++) {
       const p = pts[i]!, d = pts[i + 1]!.clone().sub(pts[i - 1]!).normalize(), t = i / N, up2 = new THREE.Vector3(-d.y, d.x, 0)
       const w = (0.28 + 0.62 * Math.sin(Math.PI * Math.min(1, t * 0.88 + 0.1))) * (t < 0.12 ? t * 6 : 1), th = fine ? 0.034 : 0.1

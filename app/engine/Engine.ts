@@ -145,7 +145,8 @@ export class Engine {
   private pr = 1
   /** 近景の影の範囲の中心と、そのときの太陽の向き */
   private shadowAt = new THREE.Vector3(); private shadowSun = new THREE.Vector3()
-  private prMax = 1.5; private nextPr = 0; private slow = 0; private fast = 0
+  /** 起動時の解像度（自動調整の上限）と、解像度を上げるまでに軽い状態が続くべき秒数、最後に上げた時刻 */
+  private prTop = 1.5; private wait = 8; private upAt = -1e9; private nextPr = 0; private slow = 0; private fast = 0
   private off: (() => void)[] = []
   fps = 0
   cine = false
@@ -219,7 +220,7 @@ export class Engine {
     this.fxaa = new ShaderPass(FXAAShader)
     this.composer.addPass(this.fxaa)
 
-    this.pr = this.prMax = Math.min(devicePixelRatio, 1.5)
+    this.pr = this.prTop = Math.min(devicePixelRatio, 1.5)
     this.resize()
     this.bind()
     progress('シェーダーを編成中', 0.92); await next()
@@ -879,16 +880,17 @@ export class Engine {
       if (this.acc > 1) {
         this.fps = this.frames / this.acc
         this.acc = this.frames = 0
-        // 描画負荷に応じて解像度を自動調整。一度重かった解像度には戻さず、上げ下げの往復を防ぐ
+        // 描画負荷に応じて解像度を自動調整。軽くなれば起動時の解像度まで戻す。
+        // 上げた直後にまた重くなったときは、次に上げるまでの待ちを倍にして上げ下げの往復を防ぎ、上げた解像度が 30 秒もてば待ちを縮める
         this.slow = this.fps < 38 ? this.slow + 1 : 0
         this.fast = this.fps > 57 ? this.fast + 1 : 0
         if (this.slow >= 2 && this.pr > 0.7) {
-          this.prMax = Math.max(0.7, this.pr - 0.1)
+          if (t - this.upAt < 6000) this.wait = Math.min(64, this.wait * 2)
           this.nextPr = Math.max(0.7, this.pr - 0.15)
-          this.slow = 0
-        } else if (this.fast >= 8 && this.pr < this.prMax - 0.01) {
-          this.nextPr = Math.min(this.prMax, this.pr + 0.1)
-          this.fast = 0
+          this.slow = this.fast = 0
+        } else if (this.fast >= this.wait && this.pr < this.prTop - 0.01) {
+          this.nextPr = Math.min(this.prTop, this.pr + 0.1)
+          this.fast = 0; this.upAt = t
         }
         const ears = this.cam.position
         let roar = 0, siren = 0
@@ -924,3 +926,4 @@ export class Engine {
     this.r.domElement.remove()
   }
 }
+        if (this.wait > 8 && t - this.upAt > 30000) { this.wait = Math.max(8, this.wait / 2); this.upAt = t - 6000 }

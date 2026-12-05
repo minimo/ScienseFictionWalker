@@ -64,7 +64,7 @@ class ShipCollider {
     for (const s of this.live) {
       const take = (h: { distance: number; point: THREE.Vector3; face?: { normal: THREE.Vector3 } | null }) => {
         if (!h.face || h.distance > far || (best && h.distance >= best.t)) return
-        if (s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0) return // 切り欠きは素通り
+        if (s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y, h.point.z) < 0) return // 切り欠きは素通り
         if (s.carve && this.carved(h.point)) return
         best = { t: h.distance, n: h.face.normal.clone() }
       }
@@ -92,7 +92,7 @@ class ShipCollider {
     }
     for (const s of this.live) {
       const h = s.bvh.closestPointToPoint(p, info, 0, r)
-      if (h && !(s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y) < 0) && !(s.carve && this.carved(h.point))) away(h.point)
+      if (h && !(s.cuts?.length && cutDistance(s.cuts, h.point.x, h.point.y, h.point.z) < 0) && !(s.carve && this.carved(h.point))) away(h.point)
     }
     const c = new THREE.Vector3()
     for (const b of this.near) {

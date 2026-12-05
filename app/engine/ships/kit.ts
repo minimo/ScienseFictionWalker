@@ -117,16 +117,27 @@ export class Loft {
   }
 }
 
-/** 外殻の切り欠き（側面投影の先細りカプセル）: ax,ay,bx,by,ra,rb,光の強さ */
+/**
+ * 外殻の切り欠き（側面投影）: ax,ay,bx,by,ra,rb,光の強さ。
+ * ra >= 0 なら a→b の先細りカプセル（半径 ra→rb、両舷を抜く）。
+ * ra < 0 なら角丸の四角: a が左下・b が右上の隅、角の半径 -ra、rb は抜く舷（+1 は +Z だけ、-1 は -Z だけ、0 は両舷）
+ */
 export type Cut = [number, number, number, number, number, number, number]
-/** 切り欠きまでの符号付き距離（負なら切り欠きの内側） */
-export function cutDistance(cuts: Cut[], x: number, y: number) {
-  let m = 1e9
-  for (const c of cuts) {
-    const bx = c[2] - c[0], by = c[3] - c[1], px = x - c[0], py = y - c[1]
-    const h = Math.min(1, Math.max(0, (px * bx + py * by) / (bx * bx + by * by)))
-    m = Math.min(m, Math.hypot(px - bx * h, py - by * h) - lerp(c[4], c[5], h))
+/** 1 つの切り欠きまでの符号付き距離（負なら内側）。z を省くと舷を問わない */
+function cutSd(c: Cut, x: number, y: number, z?: number) {
+  if (c[4] < 0) {
+    if (z !== undefined && c[5] !== 0 && z * c[5] < 0) return 1e9
+    const r = -c[4], qx = Math.abs(x - (c[0] + c[2]) / 2) - ((c[2] - c[0]) / 2 - r), qy = Math.abs(y - (c[1] + c[3]) / 2) - ((c[3] - c[1]) / 2 - r)
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r
   }
+  const bx = c[2] - c[0], by = c[3] - c[1], px = x - c[0], py = y - c[1]
+  const h = Math.min(1, Math.max(0, (px * bx + py * by) / (bx * bx + by * by)))
+  return Math.hypot(px - bx * h, py - by * h) - lerp(c[4], c[5], h)
+}
+/** 切り欠きまでの符号付き距離（負なら切り欠きの内側） */
+export function cutDistance(cuts: Cut[], x: number, y: number, z?: number) {
+  let m = 1e9
+  for (const c of cuts) m = Math.min(m, cutSd(c, x, y, z))
   return m
 }
 export interface HullOpt {
@@ -386,8 +397,12 @@ export class Ship {
           return vec2(l,h21(vec2(floor(p.x/s)*s+seed,row))); }`,
       color: /* glsl */ `{
         float sd=1e6,gi=0.;
-        for(int i=0;i<8;i++){ vec2 a=uCA[i].xy,b=uCA[i].zw; vec2 pa=vOP.xy-a,ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);
-          float d=length(pa-ba*h)-mix(uCB[i].x,uCB[i].y,h); if(d<sd){ sd=d; gi=uCB[i].z; } }
+        for(int i=0;i<8;i++){ vec2 a=uCA[i].xy,b=uCA[i].zw; float d;
+          if(uCB[i].x<0.){ // 角丸の四角（片舷だけ抜ける）
+            float r=-uCB[i].x; vec2 q=abs(vOP.xy-(a+b)*.5)-((b-a)*.5-r); d=length(max(q,0.))+min(max(q.x,q.y),0.)-r;
+            if(uCB[i].y!=0.&&vOP.z*uCB[i].y<0.) d=1e6;
+          } else { vec2 pa=vOP.xy-a,ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.); d=length(pa-ba*h)-mix(uCB[i].x,uCB[i].y,h); }
+          if(d<sd){ sd=d; gi=uCB[i].z; } }
         if(sd<0.||(inVoid(vOP)&&vOP.z<uVH)) discard;
         vec3 Nn=normalize(vON);
         vec2 q=vPU/vec2(uPanel,1.)*max(1.,floor(uS+.5)); vec2 p1=panels(q,1.), p2=panels(q*vec2(3.1,3.)+.37,5.), p3=panels(q*vec2(9.,8.)+.2,9.);
@@ -505,11 +520,7 @@ export class Ship {
       for (let i = 0, k = 0; i < n * 14 && k < n; i++) {
         const u = this.r(), v = this.r()
         l.at(u, v, p)
-        let sd = 1e9
-        for (const c of o.cuts) {
-          const bx = c[2] - c[0], by = c[3] - c[1], h = Math.min(1, Math.max(0, ((p.x - c[0]) * bx + (p.y - c[1]) * by) / (bx * bx + by * by)))
-          sd = Math.min(sd, Math.hypot(p.x - c[0] - bx * h, p.y - c[1] - by * h) - lerp(c[4], c[5], h))
-        }
+        const sd = cutDistance(o.cuts, p.x, p.y, p.z)
         if (sd > -depth * 0.25 || l.rad(u) < depth * 2) continue
         k++
         l.normal(u, v, nn)

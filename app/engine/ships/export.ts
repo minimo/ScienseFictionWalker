@@ -48,8 +48,8 @@ function toGeometry(polys: Vert[][]) {
 function cutOut(polys: Vert[][], o: HullOpt) {
   const cuts = o.cuts || []
   if (!cuts.length) return polys
-  const sd: Field = v => cutDistance(cuts, v[0]!, v[1]!)
-  const fine = Math.max(0.8, Math.min(...cuts.map(c => Math.min(c[4], c[5]))) * 0.8)
+  const sd: Field = v => cutDistance(cuts, v[0]!, v[1]!, v[2]!)
+  const fine = Math.max(0.8, Math.min(...cuts.map(c => (c[4] < 0 ? -c[4] : Math.min(c[4], c[5])))) * 0.8)
   const out: Vert[][] = []
   const walk = (t: Vert[], depth: number) => {
     const [a, b, c] = t as [Vert, Vert, Vert]

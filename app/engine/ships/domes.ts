@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { MeshBVH } from 'three-mesh-bvh'
 import { patch } from '../atmosphere'
 import { M4, glowMat } from '../city'
 import { Kit, textTexture } from '../landmarks'
@@ -37,8 +38,10 @@ export const MERIDIAN: DomeShip = {
   c: [380, 190, -119], flip: true, tag: 707, bz1: 152, carve: 'core', kind: 'isles',
   far: { inn: [[-2860, 330, 2100], [-990, 110, 1660]], out: [[-990, 160, 1800], [-2860, 450, 2250]] },
 }
-/** 乗船口の口（外板の切り欠き。船の座標）。幅 88m・高さ 42m のカプセルで、両舷を抜く（反対舷は奥が見える凹み）。S は船の拡大率 */
-export const boardCut = (d: DomeShip, S: number): Cut => [d.c[0] - 24 / S, d.c[1] + 18 / S, d.c[0] + 24 / S, d.c[1] + 18 / S, 21 / S, 21 / S, 0.6]
+/** 乗船口の口（外板の切り欠き。船の座標）。乗船口の広間の断面（幅 ±MX・高さ 0〜MH）に合わせた角丸の四角で、乗船口の側の舷だけを抜く。S は船の拡大率 */
+export const boardCut = (d: DomeShip, S: number): Cut => [d.c[0] - MX / S, d.c[1], d.c[0] + MX / S, d.c[1] + MH / S, -MR / S, d.flip ? -1 : 1, 0.6]
+/** 口の半幅・高さ・角の半径（m） */
+const MX = 45, MH = 34, MR = 7
 
 /** 乗船口: 幅 ±BX、奥の壁 BZ0 から口の手前 bz1 まで、天井 BH。扉は bz1 の 4m 手前 */
 const BX = 45, BZ0 = -40, BH = 34
@@ -96,6 +99,10 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   const BZ1 = d.bz1, DZ = BZ1 - 4
   const S = s.scale, rnd = rng(1101 + d.tag), parts: THREE.Object3D[] = []
   let k = new Kit()
+  // 部屋（m）→ 船の座標。flip なら 180° 回す
+  const c0 = new THREE.Vector3(...d.c), f = d.flip ? -1 : 1
+  const room = (q: THREE.Vector3) => q.clone().sub(c0).multiplyScalar(S * f).setY((q.y - c0.y) * S)
+  const L = (x: number, y: number, z: number) => new THREE.Vector3(f * x, y, f * z).divideScalar(S).add(c0)
   const B: Tools['B'] = (m, x, y, z, w, h, dd, ry = 0, geo, rz = 0) =>
     k.put(m, new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, ry, rz, 'YXZ')), new THREE.Vector3(w, h, dd)), geo)
   const R: Tools['R'] = (m, x0, y0, z0, x1, y1, z1) => B(m, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, x1 - x0, y1 - y0, z1 - z0)
@@ -120,13 +127,13 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   const floor = s.roomMat(0xcfc6b8, 0.55, 0, '{ vec2 q=vOP.xz*uS; vec2 f=abs(fract(q/vec2(1.2,1.2))-.5); diffuseColor.rgb*=(.9+.12*vn(q*.7))*(1.-.18*smoothstep(.46,.5,max(f.x,f.y))); }')
   const wall = s.roomMat(0xdcd8d0, 0.6, 0.1, '{ vec3 p=vOP*uS; vec2 q=abs(dFdx(vOP.x))+abs(dFdy(vOP.x))>abs(dFdx(vOP.z))+abs(dFdy(vOP.z))?p.xy:p.zy; vec2 f=abs(fract(q/vec2(4.,3.))-.5); diffuseColor.rgb*=(.9+.1*vn(q*.25))*(1.-.22*smoothstep(.47,.5,max(f.x,f.y))); }')
   const wood = s.roomMat(0x94704f, 0.6), yellow = s.roomMat(0xd8b43a, 0.6), lamp = glowMat(0xfff0dc, 2.6), blue = glowMat(0x9db8ff, 2.4)
-  R(deck, -BX - 1, -0.8, BZ0 - 1, 16, 0, BZ1 + 2) // 艇の通る甲板
-  R(floor, 16, -0.8, BZ0 - 1, BX + 1, 0, BZ1 + 2) // のりばの床（石）
-  R(wall, -BX - 1, 0, BZ0, -BX, BH, BZ1) // 船尾側の壁
-  R(wall, BX, 0, BZ0, BX + 1, BH, BZ1) // 船首側の壁
+  R(deck, -BX - 1, -0.8, BZ0 - 1, 16, 0, BZ1 - 1) // 艇の通る甲板
+  R(floor, 16, -0.8, BZ0 - 1, BX + 1, 0, BZ1 - 1) // のりばの床（石）
+  R(wall, -BX - 1, 0, BZ0, -BX, BH, BZ1 - 1) // 船尾側の壁
+  R(wall, BX, 0, BZ0, BX + 1, BH, BZ1 - 1) // 船首側の壁
   // 奥の壁: ドームへの口（x = CW ± 4、高さ 4.5）
   R(wall, -BX - 1, 0, BZ0 - 1, CW - 4, BH, BZ0); R(wall, CW + 4, 0, BZ0 - 1, BX + 1, BH, BZ0); R(wall, CW - 4, 4.5, BZ0 - 1, CW + 4, BH, BZ0)
-  R(wall, -BX - 1, BH, BZ0 - 1, BX + 1, BH + 1, BZ1) // 天井
+  R(wall, -BX - 1, BH, BZ0 - 1, BX + 1, BH + 1, BZ1 - 1) // 天井
   for (const x of [-36, -24, -12, 0, 12, 24, 36]) R(lamp, x - 0.5, BH - 0.12, BZ0 + 6, x + 0.5, BH, BZ1 - 6)
   for (const sg of [-1, 1]) R(amber, sg * (BX - 0.02) - 0.02, 6, BZ0 + 2, sg * (BX - 0.02) + 0.02, 6.1, BZ1 - 2) // 壁の灯りの帯
   // 甲板の印: 艇の通り道（入る側は青、出る側は琥珀）、止まる位置の輪、のりばの縁の黄色い線
@@ -152,6 +159,48 @@ export function addDomeShip(s: Ship, d: DomeShip) {
     parts.push(o); leaves.push({ o, sg })
   }
   sign(`${s.name}　乗船口　BOARDING`, 30, 3, -BX + 0.03, 14, 60, Math.PI / 2)
+  // 口の内張り: 広間の口から外殻の表面まで、切り欠きと同じ角丸の四角の筒でふさぐ（外殻の厚みや裏側が見えないように）。
+  // 筒の外の端は、外殻の表面の位置を 1 点ずつ求めて合わせる。広間の側は、広間の外形との間を板でふさぐ
+  {
+    const prof: THREE.Vector2[] = [], cx = 0, cy = MH / 2, hx = MX - MR, hy = MH / 2 - MR
+    const corner = [[1, 1], [-1, 1], [-1, -1], [1, -1]] as const
+    for (let k4 = 0; k4 < 4; k4++) {
+      const [sx, sy] = corner[k4]!, a0 = (k4 * Math.PI) / 2
+      for (let i = 0; i <= 10; i++) { const a = a0 + (i / 10) * (Math.PI / 2); prof.push(new THREE.Vector2(cx + sx * hx + Math.cos(a) * MR, cy + sy * hy + Math.sin(a) * MR)) }
+      // 次の角までの直線を 3m おきに刻む（外殻の曲がりに沿わせる）
+      const [nx, ny] = corner[(k4 + 1) % 4]!, p0 = prof[prof.length - 1]!, p1 = new THREE.Vector2(cx + nx * hx + Math.cos(a0 + Math.PI / 2) * MR, cy + ny * hy + Math.sin(a0 + Math.PI / 2) * MR)
+      const n = Math.max(1, Math.round(p0.distanceTo(p1) / 3))
+      for (let i = 1; i < n; i++) prof.push(p0.clone().lerp(p1, i / n))
+    }
+    // 外殻の表面: 口の側の外殻（外側の面）だけに当てる
+    const hulls = s.group.children.filter((o): o is THREE.Mesh => o instanceof THREE.Mesh && !!o.userData.outer)
+    const bvhs = hulls.map(o => new MeshBVH(o.geometry, { indirect: true }))
+    const Z0 = BZ1 - 1, ray = new THREE.Ray(), dir = new THREE.Vector3(0, 0, f)
+    const skin = (x: number, y: number) => {
+      ray.set(L(x, y, Z0), dir)
+      let best = Infinity
+      for (const b of bvhs) { const h = b.raycastFirst(ray, THREE.DoubleSide); if (h) best = Math.min(best, h.distance) }
+      return Number.isFinite(best) ? Z0 + best * S + 0.12 : Z0 + 12
+    }
+    const zs = prof.map(p => skin(p.x, p.y))
+    const lin = s.roomMat(0x7c828b, 0.45, 0.55, '{ vec3 p=vOP*uS; float t=abs(dFdx(vOP.z))+abs(dFdy(vOP.z)); diffuseColor.rgb*=.9+.1*step(.5,fract(p.z/2.4)); }')
+    const pos: number[] = [], idx: number[] = []
+    prof.forEach((p, i) => pos.push(p.x, p.y, Z0, p.x, p.y, zs[i]!))
+    for (let i = 0; i < prof.length; i++) { const a = i * 2, b = ((i + 1) % prof.length) * 2; idx.push(a, b, a + 1, a + 1, b, b + 1) }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals()
+    mesh(g, lin)
+    // 広間の側の板（広間の外形の四角から、口の角丸の四角を抜いたもの）
+    const plate = new THREE.Shape([new THREE.Vector2(-BX - 1.5, -1.5), new THREE.Vector2(BX + 1.5, -1.5), new THREE.Vector2(BX + 1.5, BH + 1.5), new THREE.Vector2(-BX - 1.5, BH + 1.5)])
+    plate.holes.push(new THREE.Path(prof.slice().reverse()))
+    mesh(new THREE.ShapeGeometry(plate).translate(0, 0, Z0), lin)
+    // 口の縁の灯り（内張りの外の端に沿う細い光）
+    const glow: number[] = [], gi: number[] = []
+    prof.forEach((p, i) => { const q = prof[(i + 1) % prof.length]!; const nx = p.x - cx, ny = p.y - cy, l = Math.hypot(nx, ny) || 1; glow.push(p.x - (nx / l) * 0.01, p.y - (ny / l) * 0.01, zs[i]! - 0.6, p.x - (nx / l) * 0.01, p.y - (ny / l) * 0.01, zs[i]! - 0.9); void q })
+    for (let i = 0; i < prof.length; i++) { const a = i * 2, b = ((i + 1) % prof.length) * 2; gi.push(a, b, a + 1, a + 1, b, b + 1) }
+    const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(glow, 3)); gg.setIndex(gi)
+    lite(gg, amber)
+  }
   for (const [x, z, f] of [[22, 18, -Math.PI / 2], [23, 21, -2.2], [27, 40, -1.4], [33, 1, -0.8], [24, -12, 2.9], [30, -30, Math.PI]] as const) stand.push(M4(x, 0, z, 1, 0.92 + rnd() * 0.1, 1, f))
   // 奥の壁の口の上に、ドームの名前
   const names = { ring: ['リング・プロムナード', 'RING PROMENADE'], hall: ['モノリス・ホール', 'MONOLITH HALL'], isles: ['アーキペラゴ', 'ARCHIPELAGO'] }[d.kind]
@@ -221,10 +270,6 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   }
   mountRoom(s, parts, { c: d.c, ry: d.flip ? Math.PI : 0, spawn: dome.spawn, look: dome.spawn.clone().add(new THREE.Vector3(0, 0, -100)), ticker: dome.ticker, name: dome.name, has: inLounge, tick })
 
-  // 部屋（m）→ 船の座標。flip なら 180° 回す
-  const c0 = new THREE.Vector3(...d.c), f = d.flip ? -1 : 1
-  const room = (q: THREE.Vector3) => q.clone().sub(c0).multiplyScalar(S * f).setY((q.y - c0.y) * S)
-  const L = (x: number, y: number, z: number) => new THREE.Vector3(f * x, y, f * z).divideScalar(S).add(c0)
   // 部屋が外殻や機械部をまたぐ船では、その範囲を抜く（外板は口の切り欠きで抜く）。'core' は部屋全体を囲む箱で機械部だけ
   if (d.carve === 'all') s.carve(new THREE.Box3().setFromPoints([L(-BX - 3, -3.6, BZ0 - 5), L(BX + 6, BH + 3, 210)]), L(0, 0, 153).z)
   if (d.carve === 'core') {

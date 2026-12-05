@@ -203,7 +203,8 @@ export class Ship {
   private additive: THREE.Object3D[] = []
   /** 光柱などの演出用メッシュか */
   isEffect(o: THREE.Object3D) { return this.additive.includes(o) }
-  private lods: { full: THREE.InstancedMesh; lite: THREE.InstancedMesh; size: Float32Array }[] = []
+  /** 機械部品の詳細度: full は大きい順の詳細形状、lite は簡易形状（src は大きい順の全行列。描く範囲 [lo, hi) を先頭へ詰めて描く） */
+  private lods: { full: THREE.InstancedMesh; lite: THREE.InstancedMesh; size: Float32Array; src: Float32Array; lo: number; hi: number }[] = []
   private inner: THREE.Object3D[] = []
   private worldBox = new THREE.Box3()
   /** 距離に応じて機械部品の詳細度を切り替える。pxRad は 1 ラジアンあたりの画素数 */
@@ -211,12 +212,22 @@ export class Ship {
     if (this.worldBox.isEmpty()) this.worldBox.setFromObject(this.group)
     const d = Math.max(1, this.worldBox.distanceToPoint(this.away ? cam.clone().applyMatrix4(this.deltaInv) : cam)), k = (this.scale * pxRad) / d
     for (const o of this.inner) o.visible = d < 4500
+    // 大きい順に並んだ size から、画面上の大きさが px を超えるものの数
+    const over = (size: Float32Array, px: number) => {
+      let lo = 0, hi = size.length
+      while (lo < hi) { const m = (lo + hi) >> 1; if (size[m]! * 0.5 * k > px) lo = m + 1; else hi = m }
+      return lo
+    }
     for (const l of this.lods) {
-      // 画面上で約 14px を下回るものは簡易形状
-      let lo = 0, hi = l.size.length
-      while (lo < hi) { const m = (lo + hi) >> 1; if (l.size[m]! * 0.5 * k > 14) lo = m + 1; else hi = m }
+      // 画面上で約 30px 以上は詳細形状、1.5px 以上は簡易形状、それより小さいものは描かない
+      const lo = over(l.size, 30), hi = over(l.size, 1.5)
       l.full.count = lo; l.full.visible = lo > 0
-      l.lite.count = l.size.length - lo; l.lite.visible = l.lite.count > 0
+      if (lo !== l.lo || hi !== l.hi) {
+        l.lo = lo; l.hi = hi
+        ;(l.lite.instanceMatrix.array as Float32Array).set(l.src.subarray(lo * 16, hi * 16))
+        l.lite.instanceMatrix.needsUpdate = true
+      }
+      l.lite.count = hi - lo; l.lite.visible = l.lite.count > 0
     }
   }
   /** 船内の展望ドーム（lounge.ts）。spawn は乗船して出てくる場所、has は船の座標の点がドームの中か、shade はドームの中の影の有無、tick は毎フレームの更新（p は立っている船の座標。この船にいなければ null） */
@@ -869,11 +880,11 @@ export class Ship {
       // 大きい順に並べ、画面上で大きいものは詳細形状、小さいものは簡易形状で描く（updateLod）
       const size = (m: THREE.Matrix4) => Math.hypot(m.elements[4]!, m.elements[5]!, m.elements[6]!) + Math.hypot(m.elements[0]!, m.elements[1]!, m.elements[2]!)
       l.sort((a, b) => size(b) - size(a))
-      const full = instanced(kits[i]!, this.darkMat, l), lite = instanced(liteKit(), this.darkMat, [...l].reverse())
+      const full = instanced(kits[i]!, this.darkMat, l), lite = instanced(liteKit(), this.darkMat, l)
       full.userData.full = l.length
       lite.userData.lite = true
       lite.count = 0
-      this.lods.push({ full, lite, size: Float32Array.from(l, size) })
+      this.lods.push({ full, lite, size: Float32Array.from(l, size), src: Float32Array.from(lite.instanceMatrix.array), lo: -1, hi: -1 })
       this.small.push(full, lite)
       this.group.add(full, lite)
     })

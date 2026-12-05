@@ -27,6 +27,8 @@ import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, fieldGap, height, inT
 
 /** 影の中心を求める作業用 */
 const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
+/** 光のにじみ（ブルーム）を計算する解像度の幅の上限 */
+const BLOOM_W = 1280
 /** 格納庫の位置を求める作業用 */
 const HANGAR_AT = new THREE.Vector3()
 
@@ -664,6 +666,9 @@ export class Engine {
     this.r.setSize(w, h)
     this.composer.setPixelRatio(this.pr)
     this.composer.setSize(w, h)
+    // 光のにじみは画面の解像度に比例させない（幅 BLOOM_W 画素相当まで）。ぼかすので解像度を落としても見た目はほぼ変わらない
+    const bk = Math.min(1, BLOOM_W / (w * this.pr))
+    this.bloom.setSize(Math.round(w * this.pr * bk), Math.round(h * this.pr * bk))
     this.cam.aspect = w / h
     this.cam.updateProjectionMatrix()
     U.uPxH.value = h * this.pr

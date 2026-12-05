@@ -4,7 +4,7 @@ import { M4, glowMat, instanced, simpleMat } from './city'
 import { holdCars } from './crossing'
 import { CARS, carMaterial, makeCar } from './cars'
 import { cullers } from './lod'
-import { Crowd } from './people'
+import { Crowd, lookOf, seedOf } from './people'
 import { Humans, type Person } from './humans'
 import { Mover, parkingSpots } from './roads'
 import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
@@ -44,7 +44,7 @@ export class Life {
     this.group.add(this.walk.group, this.humans.group)
     for (let i = 0; i < nw; i++) {
       const s = i < this.walkers.length ? this.walkers[i]!.s : this.folk[i - this.walkers.length]!.s
-      this.bodies.push({ p: new THREE.Vector3(), a: 0, s, pose: 'walk', seed: (i * 0.6180339) % 1, hide: on => this.walk.hide(i, on) })
+      this.bodies.push({ p: new THREE.Vector3(), a: 0, s, pose: 'walk', look: lookOf(i), seed: seedOf(i), hide: on => this.walk.hide(i, on) })
     }
     // 見物人
     const stand: THREE.Matrix4[] = [], standAt: { x: number; y: number; z: number; a: number; s: number }[] = [], photoAt: (typeof standAt[0] & { g: number })[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
@@ -65,7 +65,7 @@ export class Life {
     for (const q of CROWD) put(q.x, q.z, q.a, false)
     const still = new Crowd('stand', stand), shoot = new Crowd('photo', photo)
     this.group.add(still.group, shoot.group)
-    standAt.forEach((o, k) => this.bodies.push({ p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'stand', seed: (k * 0.7548777) % 1, hide: on => still.hide(k, on, stand[k]) }))
+    standAt.forEach((o, k) => this.bodies.push({ p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'stand', look: lookOf(k), seed: seedOf(k), hide: on => still.hide(k, on, stand[k]) }))
     const ph = [
       instanced(new THREE.BoxGeometry(0.168, 0.093, 0.01).translate(0, 1.635, 0.396), simpleMat(0x101114, 0.4), phones), // スマホの背面
       instanced(new THREE.BoxGeometry(0.16, 0.085, 0.004).translate(0, 1.635, 0.39), glowMat(0xcfe4ff, 2.2), phones),
@@ -74,7 +74,7 @@ export class Life {
     // 本物の人物に差し替えた人は自分の手にスマホを持つので、宙に浮いたスマホと画面の光を隠す
     const zero = new THREE.Matrix4().makeScale(0, 0, 0)
     photoAt.forEach((o, k) => this.bodies.push({
-      p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'photo', seed: (k * 0.5698403 + 0.31) % 1,
+      p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'photo', look: lookOf(k), seed: seedOf(k),
       hide: on => {
         shoot.hide(k, on, photo[k])
         for (const im of ph) { im.setMatrixAt(k, on ? zero : photo[k]!); im.instanceMatrix.needsUpdate = true }

@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js'
 import { patch } from './atmosphere'
 import { glowMat, simpleMat } from './city'
+import { PALETTE, paletteIndex } from './people'
 
 // ---- 近くの人: Microsoft Rocketbox（MIT）の人物を骨組みで動かす ----
 // 形と動きは scripts/build-people.py で public/people/ に作る。
@@ -10,10 +11,19 @@ import { glowMat, simpleMat } from './city'
 // 差し替えの境目は、人が画面で小さくなり服の違いが見分けられない距離に置く
 
 const BASE = '/people/'
-const AVATARS: { file: string; sex: 'm' | 'f' }[] = [
-  ...['01', '06', '08', '09', '11', '12', '14', '16'].map(n => ({ file: 'Male_Adult_' + n, sex: 'm' as const })),
-  ...['01', '02', '03', '08', '13', '15', '17'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
+/**
+ * 遠くの人形の装いの型（people.ts の LOOKS）ごとに、同じ形の服の人物を当てる。
+ * 0: 短髪・長ズボン, 1: 長髪・スカート, 2: 短髪・半ズボン, 3: 束ね髪・長ズボン
+ */
+const BY_LOOK: { file: string; sex: 'm' | 'f' }[][] = [
+  ['06', '08', '09', '11', '12', '14', '16'].map(n => ({ file: 'Male_Adult_' + n, sex: 'm' as const })),
+  ['02', '15'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
+  [{ file: 'Male_Adult_01', sex: 'm' }],
+  ['01', '03', '08', '13', '17'].map(n => ({ file: 'Female_Adult_' + n, sex: 'f' as const })),
 ]
+/** PALETTE と同じ並び */
+const AVATARS = BY_LOOK.flat()
+BY_LOOK.reduce((o, l, v) => { PALETTE.off.value.setComponent(v, o); PALETTE.n.value.setComponent(v, l.length); return o + l.length }, 0)
 /** この距離より近い人を差し替える。離れるときは OUT まで待つ（境目でちらつかないように） */
 const IN = 40, OUT = 45
 /** 同時に動かす人物の上限（近い順に選ぶ） */
@@ -34,6 +44,8 @@ export interface Person {
   a: number
   s: number
   pose: 'walk' | 'stand' | 'photo'
+  /** 遠くの人形の装いの型と個体差の種（people.ts の lookOf / seedOf） */
+  look: number
   seed: number
   /** 群れの側の人形を隠す / 戻す */
   hide: (on: boolean) => void
@@ -179,6 +191,49 @@ function fit(clip: THREE.AnimationClip, body: THREE.Object3D, clipRest: number, 
   return { clip: new THREE.AnimationClip(clip.name, clip.duration, tracks), speed }
 }
 
+/**
+ * 人物の服の色を拾う: 骨組みの基本姿勢（両腕を横に広げた形）で、胸・太もも・足先・頭頂・手の頂点の
+ * テクスチャの色の中央値を取る。返すのは 上着, 下衣, 靴, 髪, 肌 の線形の色
+ */
+function swatch(scene: THREE.Object3D) {
+  scene.updateMatrixWorld(true)
+  const meshes: THREE.SkinnedMesh[] = []
+  scene.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(o as THREE.SkinnedMesh) })
+  const v = new THREE.Vector3(), pts: { m: number; i: number; p: THREE.Vector3 }[] = []
+  let H = 0
+  meshes.forEach((m, k) => {
+    for (let i = 0; i < m.geometry.attributes.position!.count; i++) {
+      m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld)
+      pts.push({ m: k, i, p: v.clone() }); H = Math.max(H, v.y)
+    }
+  })
+  const pix = meshes.map(m => {
+    const img = (m.material as THREE.MeshStandardMaterial).map?.image as CanvasImageSource | undefined
+    if (!img) return null
+    const S = 128, cv = document.createElement('canvas'); cv.width = cv.height = S
+    const cx = cv.getContext('2d', { willReadFrequently: true })!; cx.drawImage(img, 0, 0, S, S)
+    return cx.getImageData(0, 0, S, S).data
+  })
+  const take = (ok: (p: THREE.Vector3) => boolean) => {
+    const r: number[] = [], g: number[] = [], b: number[] = []
+    for (const q of pts) {
+      const d = pix[q.m]; if (!d || !ok(q.p)) continue
+      const uv = meshes[q.m]!.geometry.attributes.uv!, x = Math.min(127, Math.max(0, Math.floor(uv.getX(q.i) * 128))), y = Math.min(127, Math.max(0, Math.floor(uv.getY(q.i) * 128))), o = (y * 128 + x) * 4
+      if (d[o + 3]! < 128) continue
+      r.push(d[o]!); g.push(d[o + 1]!); b.push(d[o + 2]!)
+    }
+    const med = (a: number[]) => a.length ? a.sort((x, y) => x - y)[a.length >> 1]! / 255 : 0.3
+    return new THREE.Color().setRGB(med(r), med(g), med(b), THREE.SRGBColorSpace)
+  }
+  return [
+    take(p => p.y > 0.6 * H && p.y < 0.75 * H && Math.abs(p.x) < 0.15), // 胸と腹
+    take(p => p.y > 0.33 * H && p.y < 0.45 * H), // 太もも
+    take(p => p.y < 0.035 * H), // 足先
+    take(p => p.y > 0.975 * H), // 頭頂
+    take(p => Math.abs(p.x) > 0.34 * H), // 手
+  ]
+}
+
 /** 肌や服の質感はそのまま、霧・大気・街灯の当たり方を周りと揃える */
 function dress(o: THREE.Object3D) {
   o.traverse(m => {
@@ -217,7 +272,10 @@ export class Humans {
       const r = rest(g.scene)
       const walk = fit(w.animations[0]!, g.scene, rest(w.scene), r, true), idle = fit(i.animations[0]!, g.scene, rest(i.scene), r, false)
       this.kinds.set(a.file, { file: a.file, scene: g.scene, walk: walk.clip, idle: idle.clip, speed: walk.speed })
+      swatch(g.scene).forEach((c, k) => PALETTE.col.value[AVATARS.indexOf(a) * 5 + k]!.set(c.r, c.g, c.b))
     }))
+    // 全員の色がそろってから、遠くの人形に同じ色を着せる
+    PALETTE.on.value = 1
   }
 
   /** 人物は必要になったときに作り、使い終わったものは同じ人物の次の人に回す */
@@ -253,7 +311,7 @@ export class Humans {
       const near = folk.filter(w => !busy.has(w) && d2(w) < IN * IN).sort((a, b) => d2(a) - d2(b))
       for (const w of near) {
         if (n >= MAX) break
-        const ac = this.actor(AVATARS[Math.floor(w.seed * 997) % AVATARS.length]!.file)
+        const ac = this.actor(AVATARS[paletteIndex(w.look, w.seed)]!.file)
         if (!ac) continue
         ac.take(w); n++
       }

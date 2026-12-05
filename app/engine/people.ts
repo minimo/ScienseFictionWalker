@@ -134,10 +134,27 @@ function body(pose: Pose, L: Look, q: 0 | 1 | 2) {
   return mergeGeometries(parts.map(g => g.index ? g : g))!
 }
 
+/** i 番目の人の装いの型（LOOKS の番号） */
+export const lookOf = (i: number) => (i * 7 + (i >> 2)) % 4
+/** 群れの i 番目の人の個体差の種（シェーダーの aS と同じ値） */
+export const seedOf = (i: number) => Math.fround((i * 0.6180339) % 1)
+/**
+ * 近くで差し替える本物の人物（humans.ts）の服の色。遠くの人形も同じ色を着せて、差し替えの前後で服が変わらないようにする。
+ * 人物は装いの型ごとに並べ、型 v の人は seed で off[v] から n[v] 人のうちの 1 人になる。
+ * 1 人あたり 5 色: 上着, 下衣, 靴, 髪, 肌（線形の色）
+ */
+export const PALETTE = { on: { value: 0 }, col: { value: Array.from({ length: 80 }, () => new THREE.Vector3()) }, off: { value: new THREE.Vector4() }, n: { value: new THREE.Vector4(1, 1, 1, 1) } }
+/** 型 v の seed の人が着る人物の番号（PALETTE の並び） */
+export const paletteIndex = (look: number, seed: number) => {
+  const n = PALETTE.n.value.getComponent(look), o = PALETTE.off.value.getComponent(look)
+  return o + Math.min(Math.floor(Math.fround(seed) * n), n - 1)
+}
+
 const material = (walk: boolean, env: number) => patch(new THREE.MeshStandardMaterial({ roughness: 0.85, envMapIntensity: env, color: env < 1 ? 0x6a6a6a : 0xffffff, side: THREE.DoubleSide }), {
   key: walk ? 'people-w' : 'people', lamps: true,
-  vertPars: 'attribute float part; attribute float tone; attribute float jt; attribute float aS; varying float vT; varying float vSd; varying vec3 vLP; vec2 rot2(vec2 p,float a){ float c=cos(a),s=sin(a); return vec2(p.x*c-p.y*s,p.x*s+p.y*c); }',
-  vertPre: `vT=tone; vLP=position; vSd=fract(aS);
+  uniforms: { uPalOn: PALETTE.on, uPal: PALETTE.col, uPalOff: PALETTE.off, uPalN: PALETTE.n },
+  vertPars: 'attribute float lk; varying float vLk; attribute float part; attribute float tone; attribute float jt; attribute float aS; varying float vT; varying float vSd; varying vec3 vLP; vec2 rot2(vec2 p,float a){ float c=cos(a),s=sin(a); return vec2(p.x*c-p.y*s,p.x*s+p.y*c); }',
+  vertPre: `vT=tone; vLP=position; vSd=fract(aS); vLk=lk;
     ${walk
       ? /* glsl */ `{ float ph=uTime*5.2+vSd*40., sw=sin(ph)*part;
         if(jt>.5&&jt<1.5){ // 膝を曲げてから股関節で振る
@@ -149,23 +166,26 @@ const material = (walk: boolean, env: number) => patch(new THREE.MeshStandardMat
         else { transformed.x+=.008*sin(ph)*smoothstep(.8,1.2,position.y); transformed.xz=rot2(transformed.xz,-.06*sin(ph)*smoothstep(1.,1.4,position.y)*(1.-smoothstep(1.44,1.5,position.y))); }
         transformed.y+=abs(cos(ph))*.024-.012; }`
       : 'transformed.x+=sin(uTime*.7+vSd*30.)*.009*position.y; transformed.z+=sin(uTime*1.6+vSd*50.)*.0035*smoothstep(1.,1.25,position.y)*step(.5,1.5-abs(tone-.5));'}`,
-  fragPars: `varying float vT; varying float vSd; varying vec3 vLP;
+  fragPars: `varying float vT; varying float vSd; varying vec3 vLP; varying float vLk; uniform float uPalOn; uniform vec3 uPal[80]; uniform vec4 uPalOff,uPalN;
     vec3 pick(float k,vec3 a,vec3 b,vec3 c,vec3 d,vec3 e){ k*=5.; return k<1.?a:k<2.?b:k<3.?c:k<4.?d:e; }`,
   color: /* glsl */ `{
     float s1=fract(vSd*7.13),s2=fract(vSd*13.7),s3=fract(vSd*23.3),s4=fract(vSd*31.9),px=length(fwidth(vLP)); vec3 p=vLP,c;
     vec3 skin=mix(vec3(.50,.31,.21),vec3(.30,.165,.10),s3*s3), hair=s4<.7?vec3(.016,.013,.012):s4<.88?vec3(.055,.030,.018):vec3(.22,.21,.20);
+    bool pal=uPalOn>.5; vec3 pT,pB,pS;
+    if(pal){ int l=int(vLk+.5); float n=uPalN[l]; int k=int(uPalOff[l]+min(floor(vSd*n),n-1.))*5; pT=uPal[k]; pB=uPal[k+1]; pS=uPal[k+2]; hair=uPal[k+3]; skin=uPal[k+4]; }
     float near=smoothstep(.008,.0015,px), fold=vn(vec2(atan(p.x,p.z)*3.,p.y*7.))*.6+vn(vec2(p.x*21.+p.z*9.,p.y*13.))*.4;
     if(vT<.5){ // 上着: 無地・横縞・花柄のかりゆし風
       c=pick(s1,vec3(.62,.60,.56),vec3(.10,.16,.27),vec3(.42,.12,.09),vec3(.14,.30,.29),vec3(.52,.40,.20));
       if(s2<.2) c=mix(c,vec3(.6,.58,.54),step(.5,fract(p.y*21.))*near);
       else if(s2<.62){ vec2 u=vec2(atan(p.x,p.z)*1.9,p.y*8.5), i=floor(u), f=fract(u)-.5-.25*(vec2(h21(i),h21(i+7.))-.5); float a=atan(f.y,f.x)+h21(i)*6., r=length(f); float fl=smoothstep(.30+.11*cos(a*5.),.24+.11*cos(a*5.),r); c=mix(c,mix(vec3(.66,.60,.50),c*1.9+.05,step(.5,s3)),fl*near); c=mix(c,vec3(.5,.34,.08),smoothstep(.07,.05,r)*near); }
+      if(pal) c=pT; // 本物の人物と同じ色の無地
       if(p.z>.04&&abs(p.x)<.1){ c*=1.-.45*near*smoothstep(.003,.0012,abs(p.x-.012)); vec2 b=vec2(p.x,fract(p.y/.085)*.085-.042); c=mix(c,vec3(.6),near*smoothstep(.0055,.004,length(b))); }
       if(p.z>.06) c*=1.-.35*near*smoothstep(.003,.0012,abs(max(abs(p.x-.07)-.032,abs(p.y-1.285)-.038))); // 胸ポケット
       c*=.66+.5*fold; }
-    else if(vT<1.5){ c=pick(s2,vec3(.045,.06,.105),vec3(.30,.26,.19),vec3(.045,.045,.05),vec3(.16,.17,.16),vec3(.40,.39,.36)); c*=.62+.55*fold; c*=1.-.3*near*smoothstep(.004,.001,abs(abs(p.x)-.152))*step(abs(p.z),.03); c=mix(c,vec3(.07,.045,.03),step(.945,p.y)*step(p.y,.975)); }
+    else if(vT<1.5){ c=pick(s2,vec3(.045,.06,.105),vec3(.30,.26,.19),vec3(.045,.045,.05),vec3(.16,.17,.16),vec3(.40,.39,.36)); if(pal) c=pB; c*=.62+.55*fold; c*=1.-.3*near*smoothstep(.004,.001,abs(abs(p.x)-.152))*step(abs(p.z),.03); c=mix(c,vec3(.07,.045,.03),step(.945,p.y)*step(p.y,.975)); }
     else if(vT<2.5){ c=skin; if(p.y<.75) c*=.92+.12*fold; }
     else if(vT<3.5) c=hair*(.55+.9*vn(vec2(atan(p.x,p.z)*40.,p.y*4.)));
-    else if(vT<4.5){ c=pick(s3,vec3(.5),vec3(.03),vec3(.16,.09,.05),vec3(.08,.10,.16),vec3(.30,.27,.22)); c*=1.-.4*near*smoothstep(.3,.45,abs(fract(p.z*55.)-.5))*step(.05,p.y)*step(.03,p.z)*step(p.z,.11); }
+    else if(vT<4.5){ c=pick(s3,vec3(.5),vec3(.03),vec3(.16,.09,.05),vec3(.08,.10,.16),vec3(.30,.27,.22)); if(pal) c=pS; c*=1.-.4*near*smoothstep(.3,.45,abs(fract(p.z*55.)-.5))*step(.05,p.y)*step(.03,p.z)*step(p.z,.11); }
     else if(vT<5.5){ c=pick(s4,vec3(.07,.08,.09),vec3(.34,.30,.22),vec3(.30,.10,.06),vec3(.10,.17,.14),vec3(.42,.36,.28)); c*=.75+.35*vn(p.xy*30.+p.z*20.); }
     else if(vT<6.5){ c=mix(vec3(.46,.37,.23),vec3(.55,.54,.50),step(.6,s1)); c*=.75+.3*near*step(.5,fract(p.y*140.))+.1*fold; }
     else if(vT<7.5){ // 頭: 生え際、目、眉、口
@@ -198,11 +218,12 @@ export class Crowd {
   constructor(pose: Pose, ms: THREE.Matrix4[], o: { moving?: boolean; env?: number; still?: boolean } = {}) {
     const mat = material(pose === 'walk', o.env ?? 1)
     LOOKS.forEach((_, v) => {
-      const id = ms.map((_, i) => i).filter(i => (i * 7 + (i >> 2)) % 4 === v)
+      const id = ms.map((_, i) => i).filter(i => lookOf(i) === v)
       if (!id.length) return
       const mk = (q: 0 | 1 | 2, cast = true) => {
         const g = geo(pose, v, q).clone()
-        g.setAttribute('aS', new THREE.InstancedBufferAttribute(Float32Array.from(id, i => (i * 0.6180339) % 1), 1))
+        g.setAttribute('lk', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position!.count).fill(v), 1))
+        g.setAttribute('aS', new THREE.InstancedBufferAttribute(Float32Array.from(id, seedOf), 1))
         const im = instanced(g, mat, id.map(i => ms[i]!), cast)
         this.group.add(im)
         if (!o.still) im.frustumCulled = false

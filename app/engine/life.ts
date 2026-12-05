@@ -278,6 +278,33 @@ export class Tram {
   /** 最高速度（m/s）と、発車・停車の加減速度（m/s²） */
   static V = 17
   static ACC = 0.9
+  /** 車体の幅と、車両の中心の間隔 */
+  static W = 3
+  static CAR = 22 + 0.9
+  /** 扉口: 車両の中心からの位置・幅・高さ */
+  static DOORS = [-7.4, 0, 7.4] as const
+  static DW = 1.3
+  static DH = 1.95
+  /** 車両の間の貫通路（幌でつながった通り抜け口）の幅と高さ */
+  static GW = 1.1
+  static GH = 2.0
+  /** 窓（扉の間と車端） */
+  static WINDOWS = [[-9.95, -8.55], [-6.25, -1.15], [1.15, 6.25], [8.55, 9.95]] as const
+  /** 停車してから扉が開き始めるまで、発車の何秒前に閉まり始めるか、閉まる前の予告（ランプの点滅と音）、扉が動く時間 */
+  static OPEN_AT = 1.5
+  static CLOSE_AT = 6
+  static WARN = 2
+  static DOOR_T = 2.4
+  /** 扉の開き具合（0 = 閉、1 = 全開） */
+  door = 0
+  /** 扉口に人がいて閉められない */
+  hold = false
+  /** このフレームで鳴らす音（開く・閉まる） */
+  chime: 'open' | 'close' | null = null
+  private time = 0
+  private shown = -1
+  private leaves: { m: THREE.Mesh; x: number; e: number }[] = []
+  private lamps: THREE.Mesh[] = []
   constructor() {
     const r = rng(12)
     const unit = new THREE.BoxGeometry(1, 1, 1)
@@ -291,36 +318,64 @@ export class Tram {
     }
     this.group.add(instanced(unit, simpleMat(0x4c4a47, 0.9), deck, true), instanced(unit, simpleMat(0x55524d, 0.9), pil, true), instanced(unit, simpleMat(0x1d2023, 0.5, 0.6), mast, true))
 
-    // 車両（車内込み）
-    const t = this.train, L = Tram.L, W = 3, H = 2.75
+    // 車両（車内込み）: 3 両編成。各車の両側に両開きの引き戸が 3 か所。駅では北（ホーム）側の扉が開く
+    const t = this.train, L = Tram.L, W = Tram.W, H = 2.75, DW = Tram.DW, DH = Tram.DH
     const shell = patch(new THREE.MeshStandardMaterial({ color: 0xc9c4ba, roughness: 0.45, metalness: 0.1, side: THREE.DoubleSide }), { key: 'plain' })
     const inner = patch(new THREE.MeshStandardMaterial({ color: 0x56544f, roughness: 0.65, envMapIntensity: 0.35 }), { key: 'plain' })
     const dark = patch(new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.7, envMapIntensity: 0.35 }), { key: 'plain' })
     const steel = patch(new THREE.MeshStandardMaterial({ color: 0xb9b4aa, roughness: 0.22, metalness: 0.95 }), { key: 'plain' })
+    const lampMat = glowMat(0xff9a2a, 5)
+    /** 角を丸めた窓の穴 */
+    const hole = (x0: number, x1: number, y0: number, y1: number, q: number) => {
+      const p = new THREE.Path()
+      p.moveTo(x0 + q, y0); p.lineTo(x1 - q, y0); p.absarc(x1 - q, y0 + q, q, -Math.PI / 2, 0); p.lineTo(x1, y1 - q); p.absarc(x1 - q, y1 - q, q, 0, Math.PI / 2)
+      p.lineTo(x0 + q, y1); p.absarc(x0 + q, y1 - q, q, Math.PI / 2, Math.PI); p.lineTo(x0, y0 + q); p.absarc(x0 + q, y0 + q, q, Math.PI, Math.PI * 1.5)
+      return p
+    }
+    // 側面: 扉の所を下から切り欠いた外形に、窓の穴
+    const out: [number, number][] = [[-L / 2, 0]]
+    for (const xd of Tram.DOORS) out.push([xd - DW / 2, 0], [xd - DW / 2, DH], [xd + DW / 2, DH], [xd + DW / 2, 0])
+    out.push([L / 2, 0], [L / 2, H], [-L / 2, H])
+    const side = new THREE.Shape(out.map(p => new THREE.Vector2(p[0], p[1])))
+    for (const [x0, x1] of Tram.WINDOWS) side.holes.push(hole(x0, x1, 0.92, 2.22, 0.28))
+    const sideGeo = new THREE.ExtrudeGeometry(side, { depth: 0.1, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, curveSegments: 8 })
+    // 扉の 1 枚（上半分に窓）
+    const lw = DW / 2 + 0.02, leafShape = new THREE.Shape([[-lw / 2, 0], [lw / 2, 0], [lw / 2, DH - 0.01], [-lw / 2, DH - 0.01]].map(p => new THREE.Vector2(p[0], p[1])))
+    leafShape.holes.push(hole(-lw / 2 + 0.11, lw / 2 - 0.11, 1.02, 1.78, 0.08))
+    const leafGeo = new THREE.ExtrudeGeometry(leafShape, { depth: 0.04, bevelEnabled: false, curveSegments: 6 }).translate(0, 0, -0.02)
     for (const car of [-1, 0, 1]) {
       const g = new THREE.Group()
-      g.position.x = car * (L + 0.9)
+      g.position.x = car * Tram.CAR
       t.add(g)
+      const bx = (x: number, y: number, z: number, a: number, b: number, c: number, m: THREE.Material) => { const o = new THREE.Mesh(unit, m); o.position.set(x, y, z); o.scale.set(a, b, c); g.add(o); return o }
       for (const s of [-1, 1]) {
-        const sh = new THREE.Shape([[-L / 2, 0], [L / 2, 0], [L / 2, H], [-L / 2, H]].map(p => new THREE.Vector2(p[0], p[1])))
-        for (let i = 0; i < 4; i++) {
-          const x0 = -L / 2 + 0.9 + i * 5.15, x1 = x0 + 4.75, y0 = 0.92, y1 = 2.22, q = 0.28
-          const p = new THREE.Path()
-          p.moveTo(x0 + q, y0); p.lineTo(x1 - q, y0); p.absarc(x1 - q, y0 + q, q, -Math.PI / 2, 0); p.lineTo(x1, y1 - q); p.absarc(x1 - q, y1 - q, q, 0, Math.PI / 2)
-          p.lineTo(x0 + q, y1); p.absarc(x0 + q, y1 - q, q, Math.PI / 2, Math.PI); p.lineTo(x0, y0 + q); p.absarc(x0 + q, y0 + q, q, Math.PI, Math.PI * 1.5)
-          sh.holes.push(p)
-        }
-        const w = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 0.1, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, curveSegments: 8 }), [inner, shell])
+        const w = new THREE.Mesh(sideGeo, [inner, shell])
         w.position.set(0, 0, s * W / 2 - 0.05)
         w.castShadow = true
         g.add(w)
-        // 戸袋の情報画面・座席・吊り手・手すり
-        const bx = (x: number, y: number, z: number, a: number, b: number, c: number, m: THREE.Material) => { const o = new THREE.Mesh(unit, m); o.position.set(x, y, z); o.scale.set(a, b, c); g.add(o); return o }
-        for (let i = 0; i < 4; i++) {
-          const cx = -L / 2 + 0.9 + i * 5.15 + 2.37
-          bx(cx, 0.44, s * 1.16, 4, 0.1, 0.5, dark); bx(cx, 0.22, s * 1.2, 3.9, 0.36, 0.35, inner); bx(cx, 0.72, s * 1.38, 4, 0.46, 0.07, dark)
+        for (const xd of Tram.DOORS) {
+          // 引き戸 2 枚。閉じると扉口の中央で合わさり、開くと左右の戸袋（側面の内側）へ引き込まれる
+          for (const e of [-1, 1]) {
+            const m = new THREE.Mesh(leafGeo, [inner, shell])
+            m.position.set(xd + e * DW / 4, 0, s * (W / 2 - 0.11))
+            m.castShadow = true
+            g.add(m)
+            if (s > 0) this.leaves.push({ m, x: xd + e * DW / 4, e })
+          }
+          // 戸口の踏み板と、扉の上のランプ（車内・車外）。開いている間は灯り、閉まる前は点滅する
+          bx(xd, 0.012, s * (W / 2 - 0.14), DW, 0.024, 0.3, steel)
+          if (s > 0) {
+            const a = bx(xd, DH + 0.1, W / 2 - 0.13, 0.3, 0.05, 0.03, lampMat), b = bx(xd - DW / 2 - 0.16, DH - 0.1, W / 2 + 0.08, 0.06, 0.12, 0.03, lampMat)
+            a.visible = b.visible = false
+            this.lamps.push(a, b)
+          }
         }
-        for (const x of [-5.3, 0, 5.3]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, H, 12), steel); p.position.set(x, H / 2, s * 0.86); g.add(p) }
+        // 窓の下の座席、扉の脇の握り棒、吊り手と荷棚
+        for (const [x0, x1] of Tram.WINDOWS) {
+          const cx = (x0 + x1) / 2, sl = x1 - x0 - 0.25
+          bx(cx, 0.44, s * 1.16, sl, 0.1, 0.5, dark); bx(cx, 0.22, s * 1.2, sl - 0.1, 0.36, 0.35, inner); bx(cx, 0.72, s * 1.38, sl, 0.46, 0.07, dark)
+        }
+        for (const xd of Tram.DOORS) for (const e of [-1, 1]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, H, 12), steel); p.position.set(xd + e * (DW / 2 + 0.2), H / 2, s * 1.2); g.add(p) }
         const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, L - 1, 10).rotateZ(Math.PI / 2), steel)
         bar.position.set(0, 2.16, s * 0.82); g.add(bar)
         for (let x = -L / 2 + 1; x < L / 2 - 1; x += 0.85) {
@@ -333,19 +388,48 @@ export class Tram {
       const slab = (y: number, h: number, w: number, m: THREE.Material) => { const o = new THREE.Mesh(unit, m); o.position.y = y; o.scale.set(L, h, w); o.castShadow = true; g.add(o) }
       slab(-0.08, 0.16, W, dark); slab(H + 0.06, 0.12, W, shell); slab(H + 0.22, 0.22, W - 0.8, shell); slab(-0.35, 0.4, W - 0.7, dark)
       const led = new THREE.Mesh(unit, glowMat(0xffe0b8, 0.75)); led.position.y = H - 0.02; led.scale.set(L - 1, 0.02, 0.14); g.add(led)
-      // 戸袋画面
+      // 車端の情報画面
       const tex = screenTex()
       for (const s of [-1, 1]) for (const x of [-L / 2 + 0.46, L / 2 - 0.46]) {
         const o = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 1.1), patch(new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.1, 1.1, 1.1) }), { key: 'sign' }))
         o.position.set(x, 1.5, s * (W / 2 - 0.1)); o.rotation.y = s > 0 ? Math.PI : 0; g.add(o)
       }
-      for (const e of [-1, 1]) { const o = new THREE.Mesh(unit, inner); o.position.set(e * L / 2, H / 2, 0); o.scale.set(0.1, H, W); g.add(o) }
-      // 乗客
-      const ms: THREE.Matrix4[] = [], st: THREE.Matrix4[] = []
-      for (let i = 0; i < 9; i++) { const s = r() < 0.6 ? -1 : 1, x = -L / 2 + 1.6 + Math.floor(r() * 22) * 0.85; if (car !== 0 || Math.abs(x) > 1.6) ms.push(M4(x, -0.36, s * 1.12, 1, 0.95, 1, s > 0 ? Math.PI : 0)) }
-      if (car === 0) ms.push(M4(1.1, -0.42, -1.02, 1, 0.95, 1, Math.PI + 0.35), M4(3.95, -0.4, -1.02, 1, 0.98, 1, Math.PI - 0.2), M4(4.6, -0.5, -1.02, 1, 0.95, 1, Math.PI + 0.5))
-      for (let i = 0; i < 2; i++) st.push(M4((i ? 1 : -1) * (5 + r() * 3), 0, -0.5, 1, 1, 1, Math.PI))
-      g.add(new Crowd('stand', [...ms, ...st], { env: 0.25, still: true }).group)
+      // 妻面（車端の壁）。隣の車両との間には貫通路の口を開ける（編成の両端は塞ぐ）
+      const GW = Tram.GW, GH = Tram.GH
+      for (const e of [-1, 1]) {
+        if (car * e === 1) { const o = new THREE.Mesh(unit, inner); o.position.set(e * L / 2, H / 2, 0); o.scale.set(0.1, H, W); g.add(o); continue }
+        const sw = (W - GW) / 2
+        for (const s of [-1, 1]) bx(e * L / 2, H / 2, s * (GW / 2 + sw / 2), 0.1, H, sw, inner)
+        bx(e * L / 2, (GH + H) / 2, 0, 0.1, H - GH, GW, inner)
+        // 口の枠
+        for (const s of [-1, 1]) bx(e * (L / 2 - 0.06), GH / 2, s * (GW / 2 + 0.02), 0.04, GH, 0.06, steel)
+        bx(e * (L / 2 - 0.06), GH + 0.02, 0, 0.04, 0.06, GW + 0.1, steel)
+      }
+      // 乗客: 座席の 1 人分ずつの席（幅 0.62 m）から重ならないように選んで座らせ、2 人は通路に立たせる
+      const ms: THREE.Matrix4[] = [], st: THREE.Matrix4[] = [], slots: [number, number][] = []
+      for (const s of [-1, 1]) for (const [x0, x1] of Tram.WINDOWS) for (let x = x0 + 0.42; x <= x1 - 0.42 + 1e-6; x += 0.62) slots.push([x, s])
+      for (let i = slots.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [slots[i], slots[j]] = [slots[j]!, slots[i]!] }
+      for (const [x, s] of slots.slice(0, 10)) ms.push(M4(x, 0, s * 1.2, 1, 0.97 + r() * 0.06, 1, (s > 0 ? Math.PI : 0) + (r() - 0.5) * 0.3))
+      for (let i = 0; i < 2; i++) st.push(M4((i ? 1 : -1) * (3.2 + r() * 2), 0, -0.15 + (r() - 0.5) * 0.2, 1, 1, 1, Math.PI / 2 + (r() - 0.5) * 2))
+      g.add(new Crowd('sit', ms, { env: 0.25, still: true }).group, new Crowd('stand', st, { env: 0.25, still: true }).group)
+    }
+    // 車両の間の貫通路: 踏み板と、蛇腹の幌（側面と天井）
+    {
+      const gap = Tram.CAR - L, GW = Tram.GW, GH = Tram.GH, bel = simpleMat(0x24262a, 0.85), rib = simpleMat(0x34363b, 0.8)
+      const plate = patch(new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.35, metalness: 0.9 }), { key: 'plain' })
+      for (const xc of [-Tram.CAR / 2, Tram.CAR / 2]) {
+        const add = (m: THREE.Material, x: number, y: number, z: number, a: number, b: number, c: number) => { const o = new THREE.Mesh(unit, m); o.position.set(x, y, z); o.scale.set(a, b, c); o.castShadow = true; t.add(o) }
+        add(plate, xc, 0.004, 0, gap + 0.3, 0.03, GW - 0.04)
+        add(bel, xc, -0.06, 0, gap + 0.02, 0.1, GW + 0.3)
+        for (const s of [-1, 1]) add(bel, xc, GH / 2, s * (GW / 2 + 0.08), gap + 0.02, GH + 0.06, 0.06)
+        add(bel, xc, GH + 0.06, 0, gap + 0.02, 0.06, GW + 0.22)
+        // 蛇腹の襞
+        for (let k = 0; k < 6; k++) {
+          const x = xc - gap / 2 + (k + 0.5) * gap / 6
+          for (const s of [-1, 1]) add(rib, x, GH / 2, s * (GW / 2 + 0.035), 0.05, GH, 0.03)
+          add(rib, x, GH + 0.025, 0, 0.05, 0.03, GW + 0.1)
+        }
+      }
     }
     for (const e of [-1, 1]) { const o = new THREE.Mesh(unit, glowMat(e > 0 ? 0xfff0dc : 0xff3018, 8)); o.position.set(e * (1.5 * L + 1), 0.6, 0); o.scale.set(0.05, 0.1, 2); t.add(o) }
     this.group.add(t)
@@ -355,6 +439,17 @@ export class Tram {
   get at(): number { return this.wait > 0 ? (this.dir > 0 ? 0 : 1) : -1 }
   /** 向かっている駅の番号 */
   get bound(): number { return this.dir > 0 ? 0 : 1 }
+  /** 扉が乗り降りできるほど開いているか */
+  get open() { return this.at >= 0 && this.door > 0.92 }
+  /** 扉が閉まりかけているか（閉まる前の予告から閉まりきるまで） */
+  get closing() { return this.at >= 0 && this.wait <= Tram.CLOSE_AT + Tram.WARN && this.door > 0 }
+  /** 編成の中の扉口の中心（列車に沿った局所 x）と、その扉のある車両の中心 */
+  static doorNear(x: number) {
+    const car = Math.max(-1, Math.min(1, Math.round(x / Tram.CAR))), cx = car * Tram.CAR
+    let best = cx + Tram.DOORS[0]!
+    for (const d of Tram.DOORS) if (Math.abs(cx + d - x) < Math.abs(best - x)) best = cx + d
+    return { x: best, cx }
+  }
   /** 駅 i に次に着くまでのおよその秒数（停車中なら 0） */
   eta(i: number) {
     if (this.at === i) return 0
@@ -363,9 +458,22 @@ export class Tram {
     return this.bound === i ? run(there) : this.wait + run(Math.abs(STATIONS[1 - i]!.x - this.x)) + Tram.DWELL + run(Math.abs(STATIONS[0]!.x - STATIONS[1]!.x))
   }
   update(dt: number) {
+    this.time += dt
+    this.chime = null
     if (this.wait > 0) {
+      const was = this.wait
       this.wait -= dt
-      if (this.wait <= 0) { this.wait = 0; this.dir *= -1 }
+      // 扉口に人がいる間は閉めない（閉まりかけていれば開け直す）
+      if (this.hold && this.wait < Tram.CLOSE_AT + Tram.WARN + 0.5) this.wait = Tram.CLOSE_AT + Tram.WARN + 0.5
+      const e = Tram.DWELL - this.wait, want = e > Tram.OPEN_AT && this.wait > Tram.CLOSE_AT ? 1 : 0
+      if (want && this.door === 0) this.chime = 'open'
+      if (was > Tram.CLOSE_AT + Tram.WARN && this.wait <= Tram.CLOSE_AT + Tram.WARN && this.door > 0) this.chime = 'close'
+      // 扉は一定の速さで動き、動き出しと止まり際だけ緩める（位置は smoothstep で付ける）
+      this.door = Math.max(0, Math.min(1, this.door + Math.sign(want - this.door) * Math.min(Math.abs(want - this.door), dt / Tram.DOOR_T)))
+      if (this.wait <= 0) {
+        if (this.door > 0) this.wait = 1e-3 // 閉まりきるまで発車しない
+        else { this.wait = 0; this.dir *= -1 }
+      }
     } else {
       // 発車してから加速し、終点の手前で減速して停車位置にぴたりと止まる
       const end = this.dir > 0 ? Tram.X1 : Tram.X0, start = this.dir > 0 ? Tram.X0 : Tram.X1
@@ -375,6 +483,11 @@ export class Tram {
       this.x += (this.dir * v * dt) / Math.sqrt(1 + sl * sl)
       if ((this.x - end) * this.dir >= 0) { this.x = end; this.wait = Tram.DWELL }
     }
+    // 扉の位置とランプ
+    const k = this.door * this.door * (3 - 2 * this.door), slide = (Tram.DW / 2) * k
+    if (k !== this.shown) { this.shown = k; for (const l of this.leaves) l.m.position.x = l.x + l.e * slide }
+    const lit = this.door > 0 && (!this.closing || this.time % 0.8 < 0.45)
+    for (const l of this.lamps) l.visible = lit
     this.train.position.set(this.x, Tram.Y, shore(this.x) + Tram.D)
     this.train.rotation.y = -Math.atan(shoreSlope(this.x))
     this.train.updateMatrixWorld(true)

@@ -103,7 +103,7 @@ function enter(i?: number) {
           <dt>マウス</dt><dd>見回す（ホイールで望遠）</dd>
           <dt>F</dt><dd>{{ st.flying ? '降りる（船の上にも降りられます）' : '飛ぶ' }}</dd>
           <template v-if="st.flying"><dt>Space / Q</dt><dd>上昇 / 下降</dd></template>
-          <template v-if="!st.flying"><dt>E</dt><dd>トラムの乗り降り / 連絡船の乗船・下船（発着場の光柱の中で）</dd></template>
+          <template v-if="!st.flying"><dt>E</dt><dd>連絡船の乗船・下船（発着場の光柱の中で）</dd></template>
           <template v-if="st.depart"><dt>R</dt><dd>{{ st.depart }} を宇宙へ出航させる（乗ったままでも行けます）</dd></template>
           <dt>1 – 9, 0</dt><dd>視点を移動</dd>
           <dt>L</dt><dd>船の展望室へ（押すごとに次の船）</dd>

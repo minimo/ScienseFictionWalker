@@ -63,6 +63,19 @@ export class Ambience {
     this.siren.gain.setTargetAtTime(g, c.currentTime, 0.25)
     this.sirenLp!.frequency.setTargetAtTime(1100 - 800 * far, c.currentTime, 0.25)
   }
+  /** トラムの扉の音。open: 開くときの「ピンポーン」、close: 閉まる前の「ピッ、ピッ…」と続くブザー */
+  door(kind: 'open' | 'close', g: number) {
+    if (!this.ctx || this.muted) return
+    const c = this.ctx, t0 = c.currentTime
+    const tone = (f: number, at: number, len: number, a: number, type: OscillatorType = 'sine') => {
+      const o = c.createOscillator(), e = c.createGain()
+      o.type = type; o.frequency.value = f
+      e.gain.setValueAtTime(0, t0 + at); e.gain.linearRampToValueAtTime(a * g, t0 + at + 0.01); e.gain.exponentialRampToValueAtTime(0.001, t0 + at + len)
+      o.connect(e).connect(this.master); o.start(t0 + at); o.stop(t0 + at + len + 0.05)
+    }
+    if (kind === 'open') { tone(988, 0, 0.9, 0.22); tone(784, 0.42, 1.3, 0.22) }
+    else for (let k = 0; k < 8; k++) tone(1046, k * 0.5, 0.22, 0.12, 'triangle')
+  }
   /** 主機の轟音 */
   engine(g: number) { if (this.ctx) this.roar.gain.setTargetAtTime(g, this.ctx.currentTime, 0.9) }
   step(soft: boolean) {

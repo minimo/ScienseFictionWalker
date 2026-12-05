@@ -7,7 +7,12 @@ import { smooth } from './world'
 
 // ---- 人物: 断面を連ねて体と服を作る。前は +Z、身長 1.76m ----
 type V3 = [number, number, number]
-export type Pose = 'walk' | 'stand' | 'photo'
+export type Pose = 'walk' | 'stand' | 'photo' | 'sit'
+/**
+ * 座った姿勢: 立った姿の脚を股関節（高さ hipY）で前へ、膝（kneeY）で後ろへ angle だけ曲げ、全体を下げて
+ * 股関節を座面の上の seat の高さに置く（足の裏は床に付く）。本物の人物も同じ寸法で座らせる
+ */
+export const SIT = { hipY: 0.88, kneeY: 0.47, angle: THREE.MathUtils.degToRad(80), seat: 0.575 }
 /**
  * 塗り分け: 0 上着, 1 下衣, 2 肌, 3 髪, 4 靴, 5 鞄, 6 帽子, 7 頭（顔と髪を描き分ける）, 8 白い底,
  * 1.75 腕の肌（本物の人物が長袖なら袖の色にする）
@@ -134,7 +139,33 @@ function body(pose: Pose, L: Look, q: 0 | 1 | 2) {
     add(new THREE.BoxGeometry(0.09, 0.27, 0.32).translate(0.262, 0.86, -0.02), 5)
     if (q < 2) for (const z of [-1, 1]) add(tube([R(0.26, 0.98, z * 0.08, 0.005), R(0.245, 1.12, z * 0.085, 0.005), R(0.215, 1.32, z * 0.075, 0.005), R(0.17, 1.452, z * 0.035 - 0.01, 0.006), R(0.14, 1.468, -0.01, 0.006)], 6, 4, [0, 0, 1]), 5)
   }
-  return mergeGeometries(parts.map(g => g.index ? g : g))!
+  const g = mergeGeometries(parts.map(g => g.index ? g : g))!
+  // 色分け・柄・顔は曲げる前の位置で決める
+  g.setAttribute('p0', g.attributes.position!.clone())
+  if (pose === 'sit') sitDown(g)
+  return g
+}
+
+/** 立った姿の脚（と裾）を曲げて座らせる */
+function sitDown(g: THREE.BufferGeometry) {
+  const p = g.attributes.position!, n = g.attributes.normal!, jt = g.attributes.jt!, { hipY: H, kneeY: K, angle: A, seat } = SIT
+  const rot = (y: number, z: number, cy: number, cz: number, a: number) => { const c = Math.cos(a), s = Math.sin(a), dy = y - cy, dz = z - cz; return [cy + dy * c - dz * s, cz + dy * s + dz * c] as const }
+  for (let i = 0; i < p.count; i++) {
+    const j = jt.getX(i)
+    if (j > 0.5 && (j < 1.5 || j > 2.5)) { // 脚・靴・半ズボン（1）とスカートの裾（3）
+      const y0 = p.getY(i), wh = smooth(H + 0.04, H - 0.08, y0), wk = j > 2.5 ? 0 : smooth(K + 0.06, K - 0.06, y0)
+      // 膝で後ろへ、続いて股関節で前へ曲げる（境目は曲げ具合を緩めて丸く折る）
+      let [y, z] = rot(y0, p.getZ(i), K, 0.008, A * wk);
+      [y, z] = rot(y, z, H, 0, -A * wh)
+      p.setY(i, y); p.setZ(i, z)
+      let [ny, nz] = rot(n.getY(i), n.getZ(i), 0, 0, A * wk);
+      [ny, nz] = rot(ny, nz, 0, 0, -A * wh)
+      n.setY(i, ny); n.setZ(i, nz)
+    }
+    p.setY(i, p.getY(i) - (H - seat))
+  }
+  p.needsUpdate = n.needsUpdate = true
+  g.computeBoundingSphere()
 }
 
 /**
@@ -165,8 +196,8 @@ export const paletteIndex = (look: number, seed: number) => {
 const material = (walk: boolean, env: number) => patch(new THREE.MeshStandardMaterial({ roughness: 0.85, envMapIntensity: env, side: THREE.DoubleSide }), {
   key: walk ? 'people-w' : 'people', lamps: true,
   uniforms: { uPalOn: PALETTE.on, uPal: PALETTE.col, uPalOff: PALETTE.off, uPalN: PALETTE.n },
-  vertPars: 'uniform float uPalOn; attribute float lk; varying float vLk; attribute float part; attribute float tone; attribute float jt; attribute float aS; varying float vT; varying float vSd; varying vec3 vLP; vec2 rot2(vec2 p,float a){ float c=cos(a),s=sin(a); return vec2(p.x*c-p.y*s,p.x*s+p.y*c); }',
-  vertPre: `vT=tone; vLP=position; vSd=fract(aS); vLk=lk;
+  vertPars: 'uniform float uPalOn; attribute float lk; varying float vLk; attribute float part; attribute float tone; attribute float jt; attribute float aS; attribute vec3 p0; varying float vT; varying float vSd; varying vec3 vLP; vec2 rot2(vec2 p,float a){ float c=cos(a),s=sin(a); return vec2(p.x*c-p.y*s,p.x*s+p.y*c); }',
+  vertPre: `vT=tone; vLP=p0; vSd=fract(aS); vLk=lk;
     ${walk
       ? /* glsl */ `{ float ph=uTime*5.2+vSd*40., sw=sin(ph)*part;
         if(jt>.5&&jt<1.5){ // 膝を曲げてから股関節で振る
@@ -177,7 +208,7 @@ const material = (walk: boolean, env: number) => patch(new THREE.MeshStandardMat
         else if(jt>2.5){ float s=clamp(position.x*9.,-1.,1.)*sin(ph), d=.94-position.y; transformed.z+=d*(s*.34+.04*sin(ph*2.)); }
         else { transformed.x+=.008*sin(ph)*smoothstep(.8,1.2,position.y); transformed.xz=rot2(transformed.xz,-.06*sin(ph)*smoothstep(1.,1.4,position.y)*(1.-smoothstep(1.44,1.5,position.y))); }
         transformed.y+=abs(cos(ph))*.024-.012; }`
-      : 'transformed.x+=sin(uTime*.7+vSd*30.)*.009*position.y; transformed.z+=sin(uTime*1.6+vSd*50.)*.0035*smoothstep(1.,1.25,position.y)*step(.5,1.5-abs(tone-.5));'}
+      : 'transformed.x+=sin(uTime*.7+vSd*30.)*.009*p0.y; transformed.z+=sin(uTime*1.6+vSd*50.)*.0035*smoothstep(1.,1.25,p0.y)*step(.5,1.5-abs(tone-.5));'}
     if(uPalOn>.5&&tone>4.5&&tone<6.5) transformed=vec3(0.); // 本物の人物は帽子も鞄も持たないので、人形からも外す`,
   fragPars: `varying float vT; varying float vSd; varying vec3 vLP; varying float vLk; uniform float uPalOn; uniform vec3 uPal[120]; uniform vec4 uPalOff,uPalN;
     vec3 pick(float k,vec3 a,vec3 b,vec3 c,vec3 d,vec3 e){ k*=5.; return k<1.?a:k<2.?b:k<3.?c:k<4.?d:e; }`,

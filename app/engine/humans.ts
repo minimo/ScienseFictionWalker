@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js'
 import { patch } from './atmosphere'
 import { glowMat, simpleMat } from './city'
-import { PALETTE, SEATS, paletteIndex, type Seat } from './people'
+import { PALETTE, SEATS, SIT, paletteIndex, type Seat } from './people'
 
 // ---- 近くの人: Microsoft Rocketbox（MIT）の人物を骨組みで動かす ----
 // 形と動きは scripts/build-people.py で public/people/ に作る。
@@ -70,7 +70,7 @@ export interface Person {
   env?: number
   /** 乗り物の中の人: p・q・s を読み直す（now: 行列も今のフレームに合わせる）。見えていなければ false */
   sync?: (now: boolean) => boolean
-  pose: 'walk' | 'stand' | 'photo'
+  pose: 'walk' | 'stand' | 'photo' | 'sit'
   /** 遠くの人形の装いの型と個体差の種（people.ts の lookOf / seedOf） */
   look: number
   seed: number
@@ -149,11 +149,16 @@ class Actor {
   private lag = 0
   private tick = 0
   private shadow = true
+  /** 脚の骨（太もも・すね・足）。座る人はこれを曲げる */
+  private legs: THREE.Object3D[][] = []
+  /** 座る人を、股関節が座面に乗るまで下げた量 */
+  private sink = 0
   constructor(public kind: Kind) {
     const m = cloneSkinned(kind.scene)
     m.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; this.meshes.push(o as THREE.Mesh) } })
     this.bases = this.meshes.map(o => o.material as THREE.Material)
     for (const s of ['L', 'R']) this.arms.push(['UpperArm', 'Forearm', 'Hand'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))
+    for (const s of ['L', 'R']) this.legs.push(['Thigh', 'Calf', 'Foot'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))
     this.head = m.getObjectByName('Bip01_Head')!
     this.eyes = ['Bip01_REye', 'Bip01_LEye'].map(n => m.getObjectByName(n)!)
     for (const [g, mt] of PHONE) this.phone.add(new THREE.Mesh(g, mt))
@@ -191,6 +196,7 @@ class Actor {
     // 船内や車内の人は、周りの人形と同じく部屋の明るさに合わせる
     this.meshes.forEach((o, i) => (o.material = indoor(this.bases[i]!, w.env ?? 1)))
     this.lag = 0
+    this.sink = 0
     this.phone.visible = w.pose === 'photo'
     this.pose(0, 0, true)
   }
@@ -213,6 +219,7 @@ class Actor {
     this.root.visible = seen
     // 位置と向きは毎コマ合わせる（動きの計算を間引くコマでも、動いている船の中で人物が遅れないように）
     this.root.position.copy(w.p)
+    this.root.position.y -= this.sink
     if (w.q) this.root.quaternion.copy(w.q); else this.root.rotation.set(0, w.a, 0)
     this.root.scale.setScalar(w.s)
     if (!seen || (dist > HALF && (++this.tick & 1))) return
@@ -225,6 +232,7 @@ class Actor {
     this.mixer.update(this.lag)
     this.lag = 0
     if (w.pose === 'photo') { this.photo(); return }
+    if (w.pose === 'sit') this.sit()
     if (this.pointing) this.point(lag)
     if (target !== undefined) this.glance(target, lag)
   }
@@ -261,6 +269,28 @@ class Actor {
     const T = hand.getWorldPosition(new THREE.Vector3()).lerp(S.clone().addScaledVector(dir, 1.2), this.aim)
     const pole = this.root.localToWorld(new THREE.Vector3(-1, -0.4, -0.6)).sub(this.root.getWorldPosition(_v[4]!))
     reach(up, lo, hand, T, pole)
+  }
+  /**
+   * 座る: 立っている動きのまま、太ももを前へ（人形と同じ角度）、すねを真下へ向け、
+   * 股関節が座面の上（人形と同じ高さ）に来るまで体を下げる
+   */
+  private sit() {
+    const w = this.who!
+    this.root.updateMatrixWorld(true)
+    const M = this.root.matrixWorld, fwd = _v[3]!.set(0, -Math.cos(SIT.angle), Math.sin(SIT.angle)).transformDirection(M).clone(), down = _v[4]!.set(0, -1, 0).transformDirection(M).clone()
+    let hip = 0
+    for (const [th, ca, ft] of this.legs as [THREE.Object3D, THREE.Object3D, THREE.Object3D][]) {
+      const a = th.getWorldPosition(new THREE.Vector3()), b = ca.getWorldPosition(new THREE.Vector3())
+      turn(th, b.sub(a), fwd.clone())
+      const k = ca.getWorldPosition(new THREE.Vector3()), f = ft.getWorldPosition(new THREE.Vector3())
+      turn(ca, f.sub(k), down.clone())
+      hip += a.y / 2
+    }
+    // 下げる量は覚えておき、動きを間引くコマでも同じだけ下げる
+    const d = hip - (w.p.y + SIT.seat * w.s)
+    this.sink += d
+    this.root.position.y -= d
+    this.root.updateMatrixWorld(true)
   }
   /** スマホを両手で目の高さに構える。高さは人物ごとの頭の位置に合わせる */
   private photo() {

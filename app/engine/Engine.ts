@@ -352,19 +352,28 @@ export class Engine {
     const f = stationFloor(this.pos.x, this.pos.z)
     return f && this.pos.y > f.y - 0.7 ? f : null
   }
-  /** トラムに乗れる所にいるか: 駅のホームでは停車中の車両の横、地上では高架の下の近く */
+  /** ホームで、停車中のトラムの前にいるか */
   nearTram() {
-    if (this.inTram || this.boat || this.flying || this.ship || this.lift) return false
     const st = this.onStation()
-    if (st) return st.kind === 'platform' && this.tram.at === st.i && Math.abs(this.pos.x - this.tram.x) < PLATFORM.len + 1
-    return this.pos.y < TRAM.Y - 4 && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60
+    return !!st && st.kind === 'platform' && this.tram.at === st.i && Math.abs(this.pos.x - this.tram.x) < PLATFORM.len + 1
+  }
+  /** 列車に沿った局所座標（x = 編成の前後、z = 北が正） */
+  private tramLocal(p: THREE.Vector3) { return p.clone().setY(TRAM.Y).applyMatrix4(this.tram.train.matrixWorld.clone().invert()) }
+  /** 扉口かその前に人がいるか（いる間は扉を閉めない） */
+  private inDoorway() {
+    const t = this.tram
+    if (t.at < 0) return false
+    if (this.inTram) return this.local.z > 1.0 && Math.abs(this.local.x - Tram.doorNear(this.local.x).x) < Tram.DW / 2
+    if (!this.nearTram()) return false
+    const q = this.tramLocal(this.pos)
+    return q.z < Tram.W / 2 + 0.85 && Math.abs(q.x - Tram.doorNear(q.x).x) < Tram.DW / 2 + 0.1
   }
   toggleFly() {
     if (this.lift) return
     if (this.inLounge() || this.inHangar()) { this.say('船内では飛べません'); return }
     if (this.boat) { this.say('連絡艇の上では飛べません'); return }
     if (!this.flying) {
-      if (this.inTram) this.toggleTram()
+      if (this.inTram) this.leaveTram()
       this.takeoff.copy(this.pos)
       this.takeoffShip = this.ship
       if (this.ship) {
@@ -552,7 +561,6 @@ export class Engine {
   /** E: トラムの乗り降り、連絡船の乗船・下船 */
   use() {
     if (this.lift) return
-    if (this.inTram || this.nearTram()) { this.toggleTram(); return }
     if (this.boat || this.berth()) { this.useBoat(); return }
     const g = this.gate()
     if (g) {
@@ -606,18 +614,18 @@ export class Engine {
   /** 画面下に出す操作の案内 */
   private act() {
     if (this.lift) return ''
+    const t = this.tram
     if (this.inTram) {
-      const t = this.tram, at = t.at
-      return at >= 0 ? `E：降りる（${STATIONS[at]!.name}駅）　発車まで ${Math.ceil(t.wait)} 秒` : `E：降りる　${STATIONS[t.bound]!.name}駅まで あと ${Math.ceil(t.eta(t.bound))} 秒`
-    }
-    if (this.nearTram()) {
-      const t = this.tram, at = t.at
-      return at >= 0 ? `E：トラムに乗る（${STATIONS[1 - at]!.name} 行き）　発車まで ${Math.ceil(t.wait)} 秒` : 'E：トラムに乗る'
+      const at = t.at
+      if (at < 0) return `${STATIONS[t.bound]!.name}駅まで あと ${Math.ceil(t.eta(t.bound))} 秒`
+      const here = `${STATIONS[at]!.name}駅`
+      return t.closing ? `${here}　ドアが閉まります` : t.open ? `${here}　開いているドアからホームへ降りられます　発車まで ${Math.ceil(t.wait)} 秒` : t.door > 0 ? `${here}　ドアが開きます` : `${here}に到着しました`
     }
     const st = this.onStation()
     if (st) {
       const to = STATIONS[1 - st.i]!.name
-      return this.tram.at === st.i ? `${to} 行きのトラムがホームに停車中です　発車まで ${Math.ceil(this.tram.wait)} 秒` : `${to} 行きのトラムは あと約 ${Math.ceil(this.tram.eta(st.i) / 10) * 10} 秒で着きます`
+      if (t.at !== st.i) return `${to} 行きのトラムは あと約 ${Math.ceil(t.eta(st.i) / 10) * 10} 秒で着きます`
+      return t.closing ? `${to} 行き　ドアが閉まります　ご注意ください` : t.open ? `${to} 行き　開いているドアから乗れます　発車まで ${Math.ceil(t.wait)} 秒` : t.door > 0 ? `${to} 行き　ドアが開きます` : `${to} 行きのトラムが到着しました`
     }
     if (this.boat) {
       const b = this.boat, st = b.state()
@@ -667,32 +675,31 @@ export class Engine {
     this.vel.set(0, 0, 0)
     this.say(`連絡艇 はやて に乗りました　${n.route.stopName(1 - n.stop)} 行き`)
   }
-  toggleTram() {
-    const tr = this.tram.train, ry = tr.rotation.y
-    if (this.inTram) {
-      this.inTram = false
-      this.vel.set(0, 0, 0); this.vy = 0
-      if (this.tram.at >= 0) {
-        // 駅に停車中: 車両の北側の扉からホームへ降りる
-        const p = new THREE.Vector3(this.local.x, 0, 2.7).applyMatrix4(tr.matrixWorld)
-        this.pos.set(p.x, TRAM.Y, p.z)
-        this.say(`${STATIONS[this.tram.at]!.name}駅で降りました`)
-      } else {
-        const x = clamp(this.tram.x, Tram.X0, Tram.X1)
-        this.pos.set(x, 4, shore(x) + 46)
-      }
-      this.yaw = this.tYaw += ry
-    } else {
-      const st = this.onStation()
-      this.inTram = true
-      if (st) {
-        // ホームから乗る: 立っていた所に近い扉から中央の車両へ。向きはそのまま
-        const q = this.pos.clone().applyMatrix4(tr.matrixWorld.clone().invert())
-        this.local.set(clamp(q.x, -10.3, 10.3), 0, 0.95)
-        this.yaw = this.tYaw = this.tYaw - ry
-        this.say(`高架トラム ${STATIONS[1 - st.i]!.name} 行きに乗りました`)
-      } else { this.local.set(0, 0, 0.7); this.tYaw = this.yaw = 0 }
-    }
+  /** 停車中の扉口からホームへ降りる（扉口の外へ歩き出たとき） */
+  private alight() {
+    const tr = this.tram.train, ry = tr.rotation.y, p = this.local.clone().applyMatrix4(tr.matrixWorld)
+    const d = Math.max(PLATFORM.d0 + 0.02, p.z - shore(p.x))
+    this.inTram = false
+    this.pos.set(p.x, TRAM.Y, shore(p.x) + d); this.vy = 0
+    this.yaw += ry; this.tYaw += ry; this.vel.applyAxisAngle(UP_Y, ry)
+    this.say(`${STATIONS[this.tram.at]!.name}駅で降りました`)
+  }
+  /** ホームから開いている扉口へ歩き入る。q は列車に沿った局所座標 */
+  private board(q: THREE.Vector3) {
+    const ry = this.tram.train.rotation.y
+    this.inTram = true
+    this.local.set(q.x, 0, clamp(q.z, 0.95, Tram.W / 2 + 0.2))
+    this.yaw -= ry; this.tYaw -= ry; this.vel.applyAxisAngle(UP_Y, -ry)
+    this.say(`高架トラム ${STATIONS[1 - this.tram.at]!.name} 行きに乗りました`)
+  }
+  /** 飛び立つときなど、扉を通らずに車外へ出る（高架の下の地上へ） */
+  leaveTram() {
+    if (!this.inTram) return
+    this.inTram = false
+    this.vel.set(0, 0, 0); this.vy = 0
+    const x = clamp(this.tram.x, Tram.X0, Tram.X1)
+    this.pos.set(x, 4, shore(x) + 46)
+    this.yaw = this.tYaw += this.tram.train.rotation.y
   }
 
   private bind() {
@@ -777,8 +784,18 @@ export class Engine {
       this.pos.copy(L).applyMatrix4(o.matrixWorld)
       this.cam.quaternion.copy(o.quaternion).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')))
     } else if (this.inTram) {
-      this.local.x = clamp(this.local.x + this.vel.x * dt, -10.3, 10.3)
-      this.local.z = clamp(this.local.z + this.vel.z * dt, -0.75, 0.95)
+      // 車内を歩く。扉口（側面より外へ出た所）は、扉が開いている間だけ通れて、外まで出るとホームへ降りる
+      const t = this.tram, L = this.local, { x: dx, cx } = Tram.doorNear(L.x), half = Tram.DW / 2 - 0.35
+      let nx = L.x + this.vel.x * dt, nz = L.z + this.vel.z * dt
+      if (L.z > 0.95) nx = clamp(nx, dx - half, dx + half)
+      const inDoor = Math.abs(nx - dx) <= half + 1e-6, edge = Tram.W / 2 + 0.25
+      nz = clamp(nz, -0.95, inDoor ? (t.open ? edge + 0.05 : Math.max(0.95, Math.min(L.z, edge))) : 0.95)
+      // 車端の貫通路を通って隣の車両へ行ける（口の幅の中だけ）
+      const gw = Tram.GW / 2 - 0.25, inGap = (x: number) => Math.abs(x - Math.round(x / Tram.CAR) * Tram.CAR) > 10.3
+      if (inGap(L.x)) nz = clamp(nz, -gw, gw)
+      else if (inGap(nx) && Math.abs(nz) > gw) nx = clamp(nx, cx - 10.3, cx + 10.3)
+      L.x = clamp(nx, -Tram.CAR - 10.3, Tram.CAR + 10.3); L.z = nz
+      if (t.open && L.z > edge) { this.alight(); return }
       const p = this.local.clone(); p.y = 1.5 + by + Math.sin(this.time * 9) * 0.003
       this.cam.position.copy(p.applyMatrix4(this.tram.train.matrixWorld))
       this.cam.rotation.set(this.pitch, this.yaw + this.tram.train.rotation.y, Math.sin(this.time * 1.3) * 0.002, 'YXZ')
@@ -792,6 +809,11 @@ export class Engine {
       const ox = this.pos.x, oz = this.pos.z, up = this.onStation()
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
       resolve(this.pos, ox, oz)
+      // ホームから、停車中のトラムの開いている扉口へ歩き入ると乗る
+      if (up && up.kind === 'platform' && this.tram.at === up.i && this.tram.open) {
+        const q = this.tramLocal(this.pos)
+        if (q.z < Tram.W / 2 + 0.25 && Math.abs(q.x - Tram.doorNear(q.x).x) < Tram.DW / 2 - 0.35) { this.board(q); return }
+      }
       // 駅の中では床のある所だけを歩ける（ホームは手すりと線路側の縁、駅舎は壁で囲まれ、出入口からだけ出られる）。
       // 地上から駅舎へは出入口からコンコースへだけ入れる（高架の下から階段の下へは入れない）
       const out = up
@@ -827,7 +849,13 @@ export class Engine {
   frame(dt: number) {
     this.time += dt
     U.uTime.value = this.time
+    this.tram.hold = this.inDoorway()
     this.tram.update(dt)
+    if (this.tram.chime) {
+      // 扉の開閉の音。車内では大きく、外では車両からの距離で小さくなる
+      const g = this.inTram ? 0.9 : 0.9 * Math.exp(-this.cam.position.distanceTo(this.tram.train.position) / 45)
+      if (g > 0.02) this.audio.door(this.tram.chime, g)
+    }
     this.stations.update(dt, this.inTram || this.boat || this.flying || this.ship || this.lift ? null : this.pos, this.tram)
     this.tenders.update(dt)
     this.life.update(this.time, dt, this.cam)

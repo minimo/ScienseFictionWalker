@@ -9,6 +9,62 @@ export const STREET_Y = 4
 export const LAMP = 32
 /** 海岸通りとトラムの帯。x0–x1 が海岸線を均した区間、sx0–sx1 が通りのある区間、depth が平らに造成した奥行き */
 export const TOWN = { x0: -2900, x1: 960, sx0: -2830, sx1: 890, depth: 75 }
+/** 高架トラム: 軌道の海岸線からの距離 D、車両の床の高さ Y、折り返す（停車する）位置 X0（東の終点）・X1（西の終点） */
+export const TRAM = { D: 51, Y: 15, X0: TOWN.sx0 + 130, X1: TOWN.sx1 - 90 }
+/** 終点の駅。x は停車位置（車両の中心）、out は線路の先の向き（+1 = 西、-1 = 東） */
+export const STATIONS = [
+  { name: '浜崎', en: 'Hamasaki', x: TRAM.X1, out: 1 },
+  { name: '真栄里', en: 'Maezato', x: TRAM.X0, out: -1 },
+] as const
+/**
+ * 駅の寸法（海岸線からの距離 d と、停車位置から線路の先へ向かう距離 u）。ホームは軌道の北側の d0–d1、u = ±len。
+ * ホームの線路の先の端に箱形の駅舎（u = len–u1、d = bd0–bd1、壁の厚さ t）が付く。駅舎の中は、ホームから sd0–sd1 の幅の階段が
+ * run m かけて地上のコンコースへ下り（中ほどに land m の踊り場）、コンコースの u = gate に改札の列がある。
+ * 出入口は北の壁の u = doorN と、線路の先の端の壁の d = doorE
+ */
+export const PLATFORM = {
+  d0: 52.7, d1: 59.6, len: 38, sd0: 54.4, sd1: 61.2, run: 24, land: 3,
+  u1: 74, bd0: 54, bd1: 61.6, t: 0.3, gate: 66.5, doorN: [68, 72], doorE: [56, 60],
+} as const
+/** 駅舎の天井の高さ（ホームの床から） */
+export const STATION_CEIL = 4.5
+const footY: number[] = []
+/** コンコースの床の高さ（その下の地面の高さ） */
+export const stationFoot = (i: number) => footY[i] ??= height(STATIONS[i]!.x + STATIONS[i]!.out * (PLATFORM.len + PLATFORM.run + PLATFORM.u1) / 2, shore(STATIONS[i]!.x) + (PLATFORM.bd0 + PLATFORM.bd1) / 2)
+/** 階段の上端から t m 下った所の段の高さ（歩く面はなめらかな坂として扱う） */
+export function stairY(i: number, t: number) {
+  const P = PLATFORM, f = (P.run - P.land) / 2, top = TRAM.Y, foot = stationFoot(i), mid = (top + foot) / 2
+  return t < f ? top - ((top - mid) * t) / f : t < f + P.land ? mid : mid - ((mid - foot) * Math.min(f, t - f - P.land)) / f
+}
+/** 駅の中の (u, d)。どの駅にも近くなければ null */
+export function stationUD(x: number, z: number) {
+  const d = z - shore(x)
+  if (d < PLATFORM.d0 || d > PLATFORM.bd1) return null
+  for (let i = 0; i < STATIONS.length; i++) {
+    const s = STATIONS[i]!, u = (x - s.x) * s.out
+    if (u > -PLATFORM.len - 1 && u < PLATFORM.u1 + 1) return { i, u, d }
+  }
+  return null
+}
+/** 駅舎の外形の中か（壁を含む） */
+export function inStationHouse(x: number, z: number) {
+  const q = stationUD(x, z), P = PLATFORM
+  return !!q && q.u > P.len && q.u < P.u1 && q.d > P.bd0 && q.d < P.bd1
+}
+export type StationKind = 'platform' | 'stair' | 'hall'
+/** 駅のホーム・階段・コンコースの上なら、その駅の番号と床の高さ。高架の下の地面とは別に扱う */
+export function stationFloor(x: number, z: number): { i: number; y: number; kind: StationKind } | null {
+  const q = stationUD(x, z), P = PLATFORM
+  if (!q) return null
+  const { i, u, d } = q
+  if (u > -P.len && u <= P.len && d <= P.d1) return { i, y: TRAM.Y, kind: 'platform' }
+  if (u > P.len && u < P.len + P.run && d > P.sd0 && d < P.sd1) return { i, y: stairY(i, u - P.len), kind: 'stair' }
+  // コンコース（出入口の壁の厚みの所も含む）
+  if (u >= P.len + P.run && d > P.bd0 + P.t && (
+    (u < P.u1 - P.t && d < P.bd1 - P.t) || (u < P.u1 && d < P.bd1 && ((u > P.doorN[0] && u < P.doorN[1]) || (d > P.doorE[0] && d < P.doorE[1])) && !(u >= P.u1 - P.t && d >= P.bd1 - P.t))
+  )) return { i, y: stationFoot(i), kind: 'hall' }
+  return null
+}
 /** 離島ターミナルから沖の発着場へ延びる桟橋 */
 export const PIER = { x: 160, w: 7, z0: 2, z1: -340, padZ: -380, padR: 58 }
 /** 離島ターミナルの岸壁（実際の岸壁線。凸な輪郭 [x, z]） */
@@ -18,7 +74,7 @@ export const quaySouth = (x: number) => -55 - ((x - 62) * 39) / 281
 /** 海岸通り以外に植える椰子（施設側が追加する） */
 export const PALM_SPOTS: { x: number; z: number; h: number }[] = []
 /** 施設側が追加する: 立っている人、木を植えない円 */
-export const CROWD: { x: number; z: number; a: number }[] = []
+export const CROWD: { x: number; z: number; a: number; /** 地面以外に立つときの足もとの高さ */ y?: number }[] = []
 export const NO_TREES: { x: number; z: number; r: number }[] = []
 /** 公設市場の中心と向き（局所 +v = アーケード側の正面、u = 正面から見て右） */
 export const MARKET = { x: -96.45, z: 255.55, ry: Math.atan2(0.808, -0.59) }

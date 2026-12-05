@@ -24,7 +24,8 @@ import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, STREET_Y, TOWN, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, standable, walkHeight } from './world'
+import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight } from './world'
+import { Stations } from './station'
 
 /** 影の中心を求める作業用 */
 const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
@@ -108,7 +109,7 @@ export class Engine {
   fxaa!: ShaderPass
   sun = new THREE.DirectionalLight(0xffffff, 1)
   refl = new PlanarReflection()
-  fleet!: Fleet; life!: Life; tram!: Tram; tenders!: Tenders; water!: THREE.Mesh
+  fleet!: Fleet; life!: Life; tram!: Tram; stations!: Stations; tenders!: Tenders; water!: THREE.Mesh
   audio = new Ambience()
   pos = new THREE.Vector3()
   flying = false
@@ -173,7 +174,7 @@ export class Engine {
     this.pmrem = new THREE.PMREMGenerator(this.r)
     const glow = new GlowField()
     progress('石垣島を造成中', 0.12); await next()
-    const { group: houses, yards, density, houses: list } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow)
+    const { group: houses, yards, density, houses: list } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow), stations = (this.stations = new Stations(glow))
     const roads = makeRoadTextures(), { lamps, texture } = placeLamps(density)
     U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
     U.uCoast.value = makeCoastTexture(yards)
@@ -186,7 +187,7 @@ export class Engine {
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
-    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, makeStreetProps(glow, lamps), makeKabira(), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -324,7 +325,19 @@ export class Engine {
     const f = this.flightOf(this.ship ?? this.escort)
     U.uOrb.value.set(f ? f.dir.x * f.orbit : 0, f ? f.dir.z * f.orbit : 0)
   }
-  nearTram() { return !this.inTram && !this.boat && !this.flying && !this.ship && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60 }
+  /** 駅のホームか階段に立っていれば、その床 */
+  onStation() {
+    if (this.inTram || this.boat || this.flying || this.ship || this.lift) return null
+    const f = stationFloor(this.pos.x, this.pos.z)
+    return f && this.pos.y > f.y - 0.7 ? f : null
+  }
+  /** トラムに乗れる所にいるか: 駅のホームでは停車中の車両の横、地上では高架の下の近く */
+  nearTram() {
+    if (this.inTram || this.boat || this.flying || this.ship || this.lift) return false
+    const st = this.onStation()
+    if (st) return st.kind === 'platform' && this.tram.at === st.i && Math.abs(this.pos.x - this.tram.x) < PLATFORM.len + 1
+    return this.pos.y < TRAM.Y - 4 && Math.abs(this.pos.z - shore(this.pos.x) - Tram.D) < 14 && Math.abs(this.pos.x - this.tram.x) < 60
+  }
   toggleFly() {
     if (this.lift) return
     if (this.inLounge() || this.inHangar()) { this.say('船内では飛べません'); return }
@@ -572,8 +585,19 @@ export class Engine {
   /** 画面下に出す操作の案内 */
   private act() {
     if (this.lift) return ''
-    if (this.inTram) return 'E：降りる'
-    if (this.nearTram()) return 'E：トラムに乗る'
+    if (this.inTram) {
+      const t = this.tram, at = t.at
+      return at >= 0 ? `E：降りる（${STATIONS[at]!.name}駅）　発車まで ${Math.ceil(t.wait)} 秒` : `E：降りる　${STATIONS[t.bound]!.name}駅まで あと ${Math.ceil(t.eta(t.bound))} 秒`
+    }
+    if (this.nearTram()) {
+      const t = this.tram, at = t.at
+      return at >= 0 ? `E：トラムに乗る（${STATIONS[1 - at]!.name} 行き）　発車まで ${Math.ceil(t.wait)} 秒` : 'E：トラムに乗る'
+    }
+    const st = this.onStation()
+    if (st) {
+      const to = STATIONS[1 - st.i]!.name
+      return this.tram.at === st.i ? `${to} 行きのトラムがホームに停車中です　発車まで ${Math.ceil(this.tram.wait)} 秒` : `${to} 行きのトラムは あと約 ${Math.ceil(this.tram.eta(st.i) / 10) * 10} 秒で着きます`
+    }
     if (this.boat) {
       const b = this.boat, st = b.state()
       return st.at >= 0 ? `E：降りる（${b.stopName(st.at)}）　出発まで ${Math.ceil(st.wait)} 秒` : `${b.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
@@ -623,11 +647,31 @@ export class Engine {
     this.say(`連絡艇 はやて に乗りました　${n.route.stopName(1 - n.stop)} 行き`)
   }
   toggleTram() {
+    const tr = this.tram.train, ry = tr.rotation.y
     if (this.inTram) {
       this.inTram = false
-      const x = clamp(this.tram.x, Tram.X0, Tram.X1)
-      this.pos.set(x, 4, shore(x) + 46); this.yaw = this.tYaw += this.tram.train.rotation.y
-    } else { this.inTram = true; this.local.set(0, 0, 0.7); this.tYaw = this.yaw = 0 }
+      this.vel.set(0, 0, 0); this.vy = 0
+      if (this.tram.at >= 0) {
+        // 駅に停車中: 車両の北側の扉からホームへ降りる
+        const p = new THREE.Vector3(this.local.x, 0, 2.7).applyMatrix4(tr.matrixWorld)
+        this.pos.set(p.x, TRAM.Y, p.z)
+        this.say(`${STATIONS[this.tram.at]!.name}駅で降りました`)
+      } else {
+        const x = clamp(this.tram.x, Tram.X0, Tram.X1)
+        this.pos.set(x, 4, shore(x) + 46)
+      }
+      this.yaw = this.tYaw += ry
+    } else {
+      const st = this.onStation()
+      this.inTram = true
+      if (st) {
+        // ホームから乗る: 立っていた所に近い扉から中央の車両へ。向きはそのまま
+        const q = this.pos.clone().applyMatrix4(tr.matrixWorld.clone().invert())
+        this.local.set(clamp(q.x, -10.3, 10.3), 0, 0.95)
+        this.yaw = this.tYaw = this.tYaw - ry
+        this.say(`高架トラム ${STATIONS[1 - st.i]!.name} 行きに乗りました`)
+      } else { this.local.set(0, 0, 0.7); this.tYaw = this.yaw = 0 }
+    }
   }
 
   private bind() {
@@ -724,10 +768,21 @@ export class Engine {
       this.cam.position.set(this.pos.x, this.pos.y + 1.68 + by, this.pos.z).applyMatrix4(this.ship.delta)
       this.look()
     } else if (!this.flying) {
-      const ox = this.pos.x, oz = this.pos.z
+      const ox = this.pos.x, oz = this.pos.z, up = this.onStation()
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
       resolve(this.pos, ox, oz)
-      const g = walkHeight(this.pos.x, this.pos.z)
+      // 駅の中では床のある所だけを歩ける（ホームは手すりと線路側の縁、駅舎は壁で囲まれ、出入口からだけ出られる）。
+      // 地上から駅舎へは出入口からコンコースへだけ入れる（高架の下から階段の下へは入れない）
+      const out = up
+        ? (x: number, z: number) => !stationFloor(x, z) && (up.y - walkHeight(x, z) > 0.5 || inStationHouse(x, z))
+        : (x: number, z: number) => { if (!inStationHouse(x, z) || inStationHouse(ox, oz)) return false; const f = stationFloor(x, z); return !f || f.kind !== 'hall' || Math.abs(this.pos.y - f.y) > 0.7 }
+      if (out(this.pos.x, this.pos.z)) {
+        if (!out(this.pos.x, oz)) this.pos.z = oz
+        else if (!out(ox, this.pos.z)) this.pos.x = ox
+        else { this.pos.x = ox; this.pos.z = oz }
+      }
+      const sf = stationFloor(this.pos.x, this.pos.z)
+      const g = sf && this.pos.y > sf.y - 0.7 ? Math.max(sf.y, walkHeight(this.pos.x, this.pos.z)) : walkHeight(this.pos.x, this.pos.z)
       const grounded = this.vy <= 0 && Math.abs(this.pos.y - g) < 0.02
       if (k.has('Space') && this.pos.y <= g + 0.02) this.vy = 4.2
       if (grounded && this.vy <= 0) {
@@ -752,6 +807,7 @@ export class Engine {
     this.time += dt
     U.uTime.value = this.time
     this.tram.update(dt)
+    this.stations.update(dt, this.inTram || this.boat || this.flying || this.ship || this.lift ? null : this.pos, this.tram)
     this.tenders.update(dt)
     this.life.update(this.time, dt, this.cam)
     this.airport.update(this.time)
@@ -826,7 +882,8 @@ export class Engine {
   }
 
   place() {
-    if (this.inTram) return '高架トラム 石垣臨港線'
+    if (this.inTram) { const t = this.tram; return t.at >= 0 ? `高架トラム 石垣臨港線　${STATIONS[t.at]!.name}駅` : `高架トラム 石垣臨港線　${STATIONS[t.bound]!.name} 行き` }
+    { const st = this.onStation(); if (st) return st.kind === 'hall' ? `${STATIONS[st.i]!.name}駅 コンコース` : `高架トラム ${STATIONS[st.i]!.name}駅` }
     if (this.boat) { const b = this.boat, st = b.state(); return st.at >= 0 ? `連絡艇 はやて　${b.stopName(st.at)}` : `連絡艇 はやて　${b.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`

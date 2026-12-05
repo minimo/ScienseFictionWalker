@@ -7,7 +7,7 @@ import { cullers } from './lod'
 import { Crowd, lookOf, seedOf } from './people'
 import { Humans, type Person } from './humans'
 import { Mover, parkingSpots } from './roads'
-import { CROWD, PARKED, PIER, TOWN, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
+import { CROWD, PARKED, PIER, STATIONS, TOWN, TRAM, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
 
 
 /**
@@ -71,13 +71,13 @@ export class Life {
     }
     // 見物人
     const stand: THREE.Matrix4[] = [], standAt: { x: number; y: number; z: number; a: number; s: number }[] = [], photoAt: (typeof standAt[0] & { g: number })[] = [], photo: THREE.Matrix4[] = [], phones: THREE.Matrix4[] = []
-    const put = (x: number, z: number, a: number, ph: boolean) => {
-      if (blocked(x, z, 0.4)) return
-      const s = 0.93 + r() * 0.13, m = M4(x, walkHeight(x, z), z, 1, s, 1, a)
+    const put = (x: number, z: number, a: number, ph: boolean, fy?: number) => {
+      if (fy === undefined && blocked(x, z, 0.4)) return
+      const y = fy ?? walkHeight(x, z), s = 0.93 + r() * 0.13, m = M4(x, y, z, 1, s, 1, a)
       if (ph) {
-        const g = this.glow.add(x + Math.sin(a) * 0.38, walkHeight(x, z) + 1.62, z + Math.cos(a) * 0.38, 0xcfe4ff, 0.9, 0.5)
-        photo.push(m); phones.push(m); photoAt.push({ x, y: walkHeight(x, z), z, a, s, g })
-      } else { stand.push(m); standAt.push({ x, y: walkHeight(x, z), z, a, s }) }
+        const g = this.glow.add(x + Math.sin(a) * 0.38, y + 1.62, z + Math.cos(a) * 0.38, 0xcfe4ff, 0.9, 0.5)
+        photo.push(m); phones.push(m); photoAt.push({ x, y, z, a, s, g })
+      } else { stand.push(m); standAt.push({ x, y, z, a, s }) }
     }
     // 岬の展望地: 視点の少し前に人影
     for (const [dx, dz, ph] of [[2.1, -10, 1], [1.0, -10.6, 0], [-6, -16, 0], [-6.8, -16.2, 1], [9, -14, 0], [13, -11, 1], [-13, -8, 0], [-14, -8.4, 0], [6, -22, 1]] as const) put(view.x + dx, view.z + dz, Math.PI + (r() - 0.5) * 0.4, !!ph)
@@ -85,7 +85,7 @@ export class Life {
     for (let i = 0; i < 40; i++) { const x = -420 + r() * 900; put(x, shore(x) + 1.3, Math.PI + (r() - 0.5) * 0.6, r() < 0.4) }
     for (let i = 0; i < 34; i++) { const x = -400 + r() * 850; put(x, shore(x) - 12 - r() * 30, Math.PI + (r() - 0.5) * 2, r() < 0.2) }
     for (let i = 0; i < 24; i++) { const a = r() * 6.28, q = 24 + r() * 28; put(PIER.x + Math.cos(a) * q, PIER.padZ + Math.sin(a) * q, r() * 6.28, r() < 0.3) }
-    for (const q of CROWD) put(q.x, q.z, q.a, false)
+    for (const q of CROWD) put(q.x, q.z, q.a, false, q.y)
     const still = new Crowd('stand', stand), shoot = new Crowd('photo', photo)
     this.group.add(still.group, shoot.group)
     standAt.forEach((o, k) => this.bodies.push({ p: new THREE.Vector3(o.x, o.y, o.z), a: o.a, s: o.s, pose: 'stand', look: lookOf(k), seed: seedOf(k), hide: on => still.hide(k, on, stand[k]) }))
@@ -263,13 +263,21 @@ export class Tram {
   group = new THREE.Group()
   train = new THREE.Group()
   x = 300
-  private dir = 1
-  static D = 51
-  static Y = 15
+  /** 進む向き: +1 = 西（浜崎）へ、-1 = 東（真栄里）へ */
+  dir = 1
+  /** 終点で停車している残り秒 */
+  wait = 0
+  static D = TRAM.D
+  static Y = TRAM.Y
   static L = 22
-  /** 走行範囲 */
-  static X0 = TOWN.sx0 + 130
-  static X1 = TOWN.sx1 - 90
+  /** 走行範囲（両端が駅） */
+  static X0 = TRAM.X0
+  static X1 = TRAM.X1
+  /** 終点での停車時間（秒） */
+  static DWELL = 40
+  /** 最高速度（m/s）と、発車・停車の加減速度（m/s²） */
+  static V = 17
+  static ACC = 0.9
   constructor() {
     const r = rng(12)
     const unit = new THREE.BoxGeometry(1, 1, 1)
@@ -343,11 +351,30 @@ export class Tram {
     this.group.add(t)
     this.update(0)
   }
+  /** 停車している駅の番号（STATIONS の添字）。走行中は -1 */
+  get at(): number { return this.wait > 0 ? (this.dir > 0 ? 0 : 1) : -1 }
+  /** 向かっている駅の番号 */
+  get bound(): number { return this.dir > 0 ? 0 : 1 }
+  /** 駅 i に次に着くまでのおよその秒数（停車中なら 0） */
+  eta(i: number) {
+    if (this.at === i) return 0
+    const S = STATIONS[i]!, run = (d: number) => d / (Tram.V * 0.92) + Tram.V / Tram.ACC
+    const there = Math.abs(S.x - this.x)
+    return this.bound === i ? run(there) : this.wait + run(Math.abs(STATIONS[1 - i]!.x - this.x)) + Tram.DWELL + run(Math.abs(STATIONS[0]!.x - STATIONS[1]!.x))
+  }
   update(dt: number) {
-    const sl = shoreSlope(this.x), edge = Math.min(1, Math.max(0.12, Math.min(this.x - Tram.X0 + 15, Tram.X1 + 10 - this.x) / 160))
-    this.x += (this.dir * 17 * edge * dt) / Math.sqrt(1 + sl * sl)
-    if (this.x > Tram.X1) this.dir = -1
-    if (this.x < Tram.X0) this.dir = 1
+    if (this.wait > 0) {
+      this.wait -= dt
+      if (this.wait <= 0) { this.wait = 0; this.dir *= -1 }
+    } else {
+      // 発車してから加速し、終点の手前で減速して停車位置にぴたりと止まる
+      const end = this.dir > 0 ? Tram.X1 : Tram.X0, start = this.dir > 0 ? Tram.X0 : Tram.X1
+      const ahead = Math.max(0, (end - this.x) * this.dir), behind = Math.abs(this.x - start)
+      const v = Math.min(Tram.V, Math.sqrt(2 * Tram.ACC * ahead) + 0.25, Math.sqrt(2 * Tram.ACC * behind) + 1)
+      const sl = shoreSlope(this.x)
+      this.x += (this.dir * v * dt) / Math.sqrt(1 + sl * sl)
+      if ((this.x - end) * this.dir >= 0) { this.x = end; this.wait = Tram.DWELL }
+    }
     this.train.position.set(this.x, Tram.Y, shore(this.x) + Tram.D)
     this.train.rotation.y = -Math.atan(shoreSlope(this.x))
     this.train.updateMatrixWorld(true)
@@ -361,7 +388,7 @@ function screenTex() {
   g.fillStyle = '#0a1a33'; g.fillRect(0, 0, 256, 456)
   g.fillStyle = '#9fc8ff'; g.font = '700 30px "Hiragino Sans",sans-serif'; g.fillText('石垣臨港線', 18, 46)
   g.font = '500 17px "Hiragino Sans",sans-serif'
-  ;['離島ターミナル 2分', '真栄里ビーチ 6分', '白保方面  11分'].forEach((s, i) => g.fillText(s, 18, 88 + i * 30))
+  ;['浜崎', '離島ターミナル', '真栄里'].forEach((s, i) => g.fillText(s, 18, 88 + i * 30))
   g.strokeStyle = '#5c9cf0'; g.lineWidth = 3
   g.beginPath(); for (let i = 0; i < 60; i++) { const a = i / 60 * 6.28, q = 62 + 12 * Math.sin(a * 5); g.lineTo(128 + Math.cos(a) * q, 270 + Math.sin(a) * q * 0.9) } g.closePath(); g.stroke()
   g.fillStyle = '#ffbe78'; g.fillRect(18, 380, 150, 10); g.fillStyle = '#4c86d8'; g.fillRect(18, 400, 210, 8); g.fillRect(18, 418, 120, 8)

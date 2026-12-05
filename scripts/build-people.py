@@ -26,9 +26,11 @@ AVATARS = [
 CLIPS = {
     'm_walk': ('all_animations_max_motextr_xy/m_walk_neutral_01', True),
     'f_walk': ('all_animations_max_motextr_xy/f_walk_neutral_01', True),
-    'm_idle': ('all_animations_max_motextr_static/m_idle_neutral_01', False),
-    'f_idle': ('all_animations_max_motextr_static/f_idle_neutral_01', False),
 }
+# 立っている人の動き（待つ・待つ 2・見回す・話す・聞く）
+for s in 'mf':
+    for out, src in [('idle', 'idle_neutral_01'), ('idle2', 'idle_neutral_02'), ('look', 'idle_look_around_01'), ('talk', 'gestic_talk_neutral_01'), ('listen', 'gestic_listen_neutral_01')]:
+        CLIPS[s + '_' + out] = ('all_animations_max_motextr_static/' + s + '_' + src, False)
 
 
 def fresh(path):
@@ -40,12 +42,12 @@ def fresh(path):
             bpy.data.objects.remove(o, do_unlink=True)
 
 
-def export(path, anim):
+def export(path, anim, step=1):
     bpy.ops.export_scene.gltf(
         filepath=path, export_format='GLB', export_animations=anim, export_animation_mode='ACTIVE_ACTIONS',
         export_image_format='WEBP', export_image_quality=82, export_image_webp_fallback=False,
         export_yup=True, export_apply=False, export_morph=False, export_cameras=False, export_lights=False,
-        export_force_sampling=True, export_optimize_animation_size=True, export_def_bones=True,
+        export_force_sampling=True, export_frame_step=step, export_optimize_animation_size=True, export_def_bones=True,
     )
     print('->', path, os.path.getsize(path) // 1024, 'KB')
 
@@ -86,4 +88,5 @@ for out, (src, walk) in CLIPS.items():
     s, e = (int(v) for v in act.frame_range)
     sc = bpy.context.scene
     sc.frame_start, sc.frame_end = s, e
-    export(os.path.join(OUT, 'anim', out + '.glb'), True)
+    # 立ち姿の動きはゆっくりなので 2 コマに 1 コマで足りる（歩きは足が滑らないよう全コマ）
+    export(os.path.join(OUT, 'anim', out + '.glb'), True, 1 if walk else 2)

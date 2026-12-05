@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js'
 import { patch } from './atmosphere'
 import { glowMat, simpleMat } from './city'
-import { PALETTE, paletteIndex } from './people'
+import { PALETTE, SEATS, paletteIndex, type Seat } from './people'
 
 // ---- 近くの人: Microsoft Rocketbox（MIT）の人物を骨組みで動かす ----
 // 形と動きは scripts/build-people.py で public/people/ に作る。
@@ -37,12 +37,23 @@ const PHONE = [
   [new THREE.BoxGeometry(0.142, 0.068, 0.003).translate(0, 0, -0.002), glowMat(0xcfe4ff, 2.2)],
 ] as const
 
+/** 立っている人の動き（人ごとに決まる）。指さしは Rocketbox にないので入れていない */
+const STAND = ['idle', 'idle', 'idle2', 'look', 'look', 'talk', 'listen'] as const
+type Clip = 'walk' | typeof STAND[number]
+
 /** 差し替えの候補になる人。p と a は持ち主（Life）が毎フレーム更新する */
 export interface Person {
+  /** 世界座標の足もと */
   p: THREE.Vector3
   /** 向き（+Z から +X へ） */
   a: number
+  /** 世界座標での向き。乗り物の中の人はこちらを使う（a より優先） */
+  q?: THREE.Quaternion
   s: number
+  /** 部屋の明るさに合わせた人形の環境光の強さ（1 = 屋外） */
+  env?: number
+  /** 乗り物の中の人: p・q・s を読み直す（now: 行列も今のフレームに合わせる）。見えていなければ false */
+  sync?: (now: boolean) => boolean
   pose: 'walk' | 'stand' | 'photo'
   /** 遠くの人形の装いの型と個体差の種（people.ts の lookOf / seedOf） */
   look: number
@@ -51,7 +62,27 @@ export interface Person {
   hide: (on: boolean) => void
 }
 
-interface Kind { file: string; scene: THREE.Object3D; walk: THREE.AnimationClip; idle: THREE.AnimationClip; speed: number }
+interface Kind { file: string; scene: THREE.Object3D; clips: Record<Clip, THREE.AnimationClip>; speed: number }
+
+/** 船の部屋などに据え置いた人を、差し替えの候補にする */
+function seat(t: Seat): Person {
+  const orig = new THREE.Matrix4(), W = new THREE.Matrix4(), sc = new THREE.Vector3(), zero = new THREE.Matrix4().makeScale(0, 0, 0)
+  let ready = false
+  const w: Person = {
+    p: new THREE.Vector3(), a: 0, q: new THREE.Quaternion(), s: 1, env: t.env, pose: t.pose, look: t.look, seed: t.seed,
+    sync: now => {
+      // 船の部屋は作ったあとで船体の座標へ移されるので、元の行列は最初に使うときに読む
+      if (!ready) { t.im.getMatrixAt(t.k, orig); ready = true }
+      for (let o: THREE.Object3D | null = t.im; o; o = o.parent) if (!o.visible) return false
+      if (now) t.im.updateWorldMatrix(true, false)
+      W.multiplyMatrices(t.im.matrixWorld, orig).decompose(w.p, w.q!, sc)
+      w.s = sc.y
+      return true
+    },
+    hide: on => { t.im.setMatrixAt(t.k, on ? zero : orig); t.im.instanceMatrix.needsUpdate = true },
+  }
+  return w
+}
 
 const _v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
 const _q = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()]
@@ -82,6 +113,7 @@ class Actor {
   walk: THREE.AnimationAction
   idle: THREE.AnimationAction
   who: Person | null = null
+  private bases: THREE.Material[] = []
   private meshes: THREE.Mesh[] = []
   private arms: THREE.Object3D[][] = []
   private head: THREE.Object3D
@@ -94,14 +126,15 @@ class Actor {
   constructor(public kind: Kind) {
     const m = cloneSkinned(kind.scene)
     m.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; this.meshes.push(o as THREE.Mesh) } })
+    this.bases = this.meshes.map(o => o.material as THREE.Material)
     for (const s of ['L', 'R']) this.arms.push(['UpperArm', 'Forearm', 'Hand'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))
     this.head = m.getObjectByName('Bip01_Head')!
     for (const [g, mt] of PHONE) this.phone.add(new THREE.Mesh(g, mt))
     this.root.add(m, this.phone)
     this.root.visible = false
     this.mixer = new THREE.AnimationMixer(m)
-    this.walk = this.mixer.clipAction(kind.walk)
-    this.idle = this.mixer.clipAction(kind.idle)
+    this.walk = this.mixer.clipAction(kind.clips.walk)
+    this.idle = this.mixer.clipAction(kind.clips.idle)
     this.walk.play(); this.idle.play()
   }
   take(w: Person) {
@@ -110,9 +143,14 @@ class Actor {
     this.root.visible = true
     this.last.copy(w.p)
     this.v = w.pose === 'walk' ? 1.2 : 0
+    // 立っている人は人ごとに、待つ・見回す・話す・聞くのどれかをする
+    const rest = this.mixer.clipAction(this.kind.clips[w.pose === 'stand' ? STAND[Math.floor(w.seed * 7919) % STAND.length]! : 'idle'])
+    if (rest !== this.idle) { this.idle.stop(); this.idle = rest; rest.play() }
     // 同じ動きでも人ごとに足の運びをずらす
-    this.walk.time = (w.seed * 7.31) % this.kind.walk.duration
-    this.idle.time = (w.seed * 3.17) % this.kind.idle.duration
+    this.walk.time = (w.seed * 7.31) % this.walk.getClip().duration
+    this.idle.time = (w.seed * 3.17) % this.idle.getClip().duration
+    // 船内や車内の人は、周りの人形と同じく部屋の明るさに合わせる
+    this.meshes.forEach((o, i) => (o.material = indoor(this.bases[i]!, w.env ?? 1)))
     this.lag = 0
     this.phone.visible = w.pose === 'photo'
     this.pose(0, 0, true)
@@ -127,7 +165,7 @@ class Actor {
     const w = this.who!
     // 実際に前へ進んだ距離から歩く速さを求め、歩幅が地面と合うように動きの速さを合わせる。
     // 曲がり角で道の端へ寄り直す横方向のずれは数えない
-    if (dt > 0) {
+    if (dt > 0 && w.pose === 'walk') {
       const d = Math.max(0, (w.p.x - this.last.x) * Math.sin(w.a) + (w.p.z - this.last.z) * Math.cos(w.a)) / dt
       this.v += (Math.min(d, 2.5) - this.v) * (1 - Math.exp(-dt * 6))
     }
@@ -141,7 +179,7 @@ class Actor {
     this.walk.weight = k; this.idle.weight = 1 - k
     this.walk.timeScale = THREE.MathUtils.clamp(this.v / (this.kind.speed * w.s), 0.5, 1.8)
     this.root.position.copy(w.p)
-    this.root.rotation.set(0, w.a, 0)
+    if (w.q) this.root.quaternion.copy(w.q); else this.root.rotation.set(0, w.a, 0)
     this.root.scale.setScalar(w.s)
     this.mixer.update(this.lag)
     this.lag = 0
@@ -234,19 +272,34 @@ function swatch(scene: THREE.Object3D) {
   ]
 }
 
-/** 肌や服の質感はそのまま、霧・大気・街灯の当たり方を周りと揃える */
+/**
+ * 肌や服の質感はそのまま、霧・大気・街灯の当たり方を周りと揃える。env < 1 は屋内で、空からの環境光だけを弱める
+ * （人形は屋内で地の色も暗くしているが、本物の人物は周りの床や壁と同じ明るさに見える方が自然）
+ */
+function skin(map: THREE.Texture | null, normalMap: THREE.Texture | null, cut: boolean, env: number) {
+  const m = patch(new THREE.MeshStandardMaterial({
+    map, normalMap, roughness: 0.78, metalness: 0, envMapIntensity: env,
+    side: cut ? THREE.DoubleSide : THREE.FrontSide, alphaTest: cut ? 0.4 : 0,
+  }), { key: cut ? 'human-cut' : 'human', lamps: true })
+  m.userData.src = { map, normalMap, cut }
+  return m
+}
 function dress(o: THREE.Object3D) {
   o.traverse(m => {
     const mesh = m as THREE.Mesh
     if (!mesh.isMesh) return
     const src = mesh.material as THREE.MeshStandardMaterial
-    const cut = src.transparent || src.alphaTest > 0
-    mesh.material = patch(new THREE.MeshStandardMaterial({
-      map: src.map, normalMap: src.normalMap, roughness: 0.78, metalness: 0,
-      side: cut ? THREE.DoubleSide : THREE.FrontSide, alphaTest: cut ? 0.4 : 0,
-    }), { key: cut ? 'human-cut' : 'human', lamps: true })
+    mesh.material = skin(src.map, src.normalMap, src.transparent || src.alphaTest > 0, 1)
     src.dispose()
   })
+}
+const variants = new WeakMap<THREE.Material, Map<number, THREE.Material>>()
+function indoor(base: THREE.Material, env: number) {
+  if (env >= 1) return base
+  let v = variants.get(base)
+  if (!v) variants.set(base, (v = new Map()))
+  if (!v.has(env)) { const s = base.userData.src; v.set(env, skin(s.map, s.normalMap, s.cut, env)) }
+  return v.get(env)!
 }
 
 export class Humans {
@@ -254,6 +307,7 @@ export class Humans {
   private kinds = new Map<string, Kind>()
   private actors: Actor[] = []
   private wait = 0
+  private seats: Person[] = []
   private frustum = new THREE.Frustum()
   private ball = new THREE.Sphere(new THREE.Vector3(), 1.3)
   private pm = new THREE.Matrix4()
@@ -266,12 +320,15 @@ export class Humans {
     const clip = (n: string) => { if (!clips.has(n)) clips.set(n, get('anim/' + n)); return clips.get(n)! }
     const rest = (o: THREE.Object3D) => o.getObjectByName('Bip01')!.position.y
     // 読み込めた人から順に使い始める
+    const names = ['walk', ...new Set(STAND)] as Clip[]
     await Promise.all(AVATARS.map(async a => {
-      const [g, w, i] = await Promise.all([get(a.file), clip(a.sex + '_walk'), clip(a.sex + '_idle')])
+      const [g, ...cs] = await Promise.all([get(a.file), ...names.map(n => clip(a.sex + '_' + n))])
       dress(g.scene)
       const r = rest(g.scene)
-      const walk = fit(w.animations[0]!, g.scene, rest(w.scene), r, true), idle = fit(i.animations[0]!, g.scene, rest(i.scene), r, false)
-      this.kinds.set(a.file, { file: a.file, scene: g.scene, walk: walk.clip, idle: idle.clip, speed: walk.speed })
+      const clips = {} as Record<Clip, THREE.AnimationClip>
+      let speed = 1
+      names.forEach((n, k) => { const f = fit(cs[k]!.animations[0]!, g.scene, rest(cs[k]!.scene), r, n === 'walk'); clips[n] = f.clip; if (n === 'walk') speed = f.speed })
+      this.kinds.set(a.file, { file: a.file, scene: g.scene, clips, speed })
       swatch(g.scene).forEach((c, k) => PALETTE.col.value[AVATARS.indexOf(a) * 5 + k]!.set(c.r, c.g, c.b))
     }))
     // 全員の色がそろってから、遠くの人形に同じ色を着せる
@@ -300,15 +357,18 @@ export class Humans {
 
   update(dt: number, cam: THREE.Camera, folk: Person[]) {
     if (!this.kinds.size) return
+    while (this.seats.length < SEATS.length) this.seats.push(seat(SEATS[this.seats.length]!))
     const eye = cam.position
     const d2 = (w: Person) => (w.p.x - eye.x) ** 2 + (w.p.y - eye.y) ** 2 + (w.p.z - eye.z) ** 2
     this.wait -= dt
     if (this.wait <= 0) {
       this.wait = 0.25
-      for (const ac of this.actors) if (ac.who && d2(ac.who) > OUT * OUT) ac.drop()
+      // 船内や車内の人は、部屋が見えている（中にいる）ときだけ候補にする
+      const seats = this.seats.filter(w => w.sync!(false)), shown = new Set(seats)
+      for (const ac of this.actors) if (ac.who && (d2(ac.who) > OUT * OUT || (ac.who.sync && !shown.has(ac.who)))) ac.drop()
       const busy = new Set(this.actors.map(a => a.who))
       let n = busy.size - (busy.has(null) ? 1 : 0)
-      const near = folk.filter(w => !busy.has(w) && d2(w) < IN * IN).sort((a, b) => d2(a) - d2(b))
+      const near = [...folk, ...seats].filter(w => !busy.has(w) && d2(w) < IN * IN).sort((a, b) => d2(a) - d2(b))
       for (const w of near) {
         if (n >= MAX) break
         const ac = this.actor(AVATARS[paletteIndex(w.look, w.seed)]!.file)
@@ -320,6 +380,7 @@ export class Humans {
     this.frustum.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
     for (const ac of this.actors) if (ac.who) {
       const w = ac.who
+      w.sync?.(true) // 動いている船や車の中でも 1 コマ遅れないよう、今の位置に合わせる
       this.ball.center.set(w.p.x, w.p.y + 0.9, w.p.z)
       const d = Math.sqrt(d2(w))
       // 影を落とす距離の人は、本人が視界の外でも影が見えるので動かし続ける

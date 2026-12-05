@@ -7,7 +7,7 @@ import { smooth } from './world'
 
 // ---- 人物: 断面を連ねて体と服を作る。前は +Z、身長 1.76m ----
 type V3 = [number, number, number]
-type Pose = 'walk' | 'stand' | 'photo'
+export type Pose = 'walk' | 'stand' | 'photo'
 /** 塗り分け: 0 上着, 1 下衣, 2 肌, 3 髪, 4 靴, 5 鞄, 6 帽子, 7 頭（顔と髪を描き分ける）, 8 白い底 */
 type Tone = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
 /** 関節: 0 動かない, 1 脚, 2 腕, 3 裾 */
@@ -210,6 +210,13 @@ const geo = (pose: Pose, v: number, q: 0 | 1 | 2) => {
   if (!geos.has(k)) geos.set(k, body(pose, LOOKS[v]!, q))
   return geos.get(k)!
 }
+/**
+ * 船の部屋や乗り物の中に据え置いた人（still の群れ）。近くでは humans.ts が本物の人物に差し替える。
+ * 位置は群れのインスタンス行列から毎回読む（船の部屋は作ったあとで船体の座標へ移されるため）
+ */
+export interface Seat { pose: Pose; look: number; seed: number; im: THREE.InstancedMesh; k: number; env: number }
+export const SEATS: Seat[] = []
+
 /** 人の群れ。i 番目の人の装いは常に同じ。距離で描き分け、遠くは影を落とさない */
 export class Crowd {
   group = new THREE.Group()
@@ -229,7 +236,7 @@ export class Crowd {
         if (!o.still) im.frustumCulled = false
         return im
       }
-      if (o.still) { mk(1); return }
+      if (o.still) { const im = mk(1); id.forEach((i, k) => SEATS.push({ pose, look: v, seed: seedOf(i), im, k, env: o.env ?? 1 })); return }
       const c = [cullers.add(mk(0), 10, !!o.moving), cullers.add(mk(1), 38, !!o.moving, 10), cullers.add(mk(2), 110, !!o.moving, 38), cullers.add(mk(2, false), 380, !!o.moving, 110)]
       id.forEach((i, k) => { this.to[i] = c.map(c => ({ c, i: k })) })
     })

@@ -29,8 +29,9 @@ export const PLATFORM = {
 /** 駅舎の天井の高さ（ホームの床から） */
 export const STATION_CEIL = 4.5
 const footY: number[] = []
-/** コンコースの床の高さ（その下の地面の高さ） */
-export const stationFoot = (i: number) => footY[i] ??= height(STATIONS[i]!.x + STATIONS[i]!.out * (PLATFORM.len + PLATFORM.run + PLATFORM.u1) / 2, shore(STATIONS[i]!.x) + (PLATFORM.bd0 + PLATFORM.bd1) / 2)
+/** コンコースの床の高さ。床の板が地面と同じ高さで重なってちらつかないよう、地面より FLOOR_LIFT 上げる */
+export const STATION_FLOOR_LIFT = 0.06
+export const stationFoot = (i: number) => footY[i] ??= STATION_FLOOR_LIFT + height(STATIONS[i]!.x + STATIONS[i]!.out * (PLATFORM.len + PLATFORM.run + PLATFORM.u1) / 2, shore(STATIONS[i]!.x) + (PLATFORM.bd0 + PLATFORM.bd1) / 2)
 /** 階段の上端から t m 下った所の段の高さ（歩く面はなめらかな坂として扱う） */
 export function stairY(i: number, t: number) {
   const P = PLATFORM, f = (P.run - P.land) / 2, top = TRAM.Y, foot = stationFoot(i), mid = (top + foot) / 2

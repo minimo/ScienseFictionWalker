@@ -156,12 +156,13 @@ export class Stations {
 
       // ---- ホーム ----
       run(slab, -L, L, dc, Y - 0.35, 0.7, W)
-      run(edge, -L, L, P.d0 + 0.06, Y + 0.004, 0.012, 0.12)
-      run(tactile, -L + 0.6, L - 0.6, P.d0 + 0.85, Y + 0.006, 0.012, 0.3)
-      run(dark, -L, L, P.d1 - 0.08, Y - 0.55, 1.1, 0.18)
+      run(edge, -L, L, P.d0 + 0.06, Y + 0.01, 0.03, 0.12)
+      run(tactile, -L + 0.6, L - 0.6, P.d0 + 0.85, Y + 0.012, 0.03, 0.3)
+      // 北の縁の化粧板（上面を床と同じ高さにすると重なってちらつくので、床より 6 cm 立ち上げて縁石にする）
+      run(dark, -L, L, P.d1 - 0.08, Y - 0.52, 1.16, 0.18)
       for (let u = -L + 4; u < L; u += 12) {
         const h = Y - 0.7 - F
-        box(slab, u, 56.2, F + h / 2, 1.1, h, 1.1)
+        box(slab, u, 56.2, F - 0.4 + (h + 0.4) / 2, 1.1, h + 0.4, 1.1)
         box(slab, u, dc, Y - 0.95, 0.8, 0.5, W - 0.6)
       }
       // 手すり: 北側の全長と内側の端、駅舎の脇（線路側の隙間）
@@ -174,21 +175,21 @@ export class Stations {
       const R0 = -30, R1 = 30, ry = Y + 4.1, rd0 = P.d0 + 0.35
       run(roof, R0, R1, (rd0 + P.d1) / 2, ry, 0.22, P.d1 - rd0)
       run(dark, R0, R1, rd0 + 0.1, ry - 0.08, 0.38, 0.2)
-      run(strip, R0 + 1, R1 - 1, dc - 0.6, ry - 0.13, 0.03, 0.18)
+      run(strip, R0 + 1, R1 - 1, dc - 0.6, ry - 0.12, 0.08, 0.18)
       for (let u = R0 + 2; u <= R1 - 2; u += 12) {
         box(steel, u, P.d1 - 0.9, Y + 2.05, 0.22, 4.1, 0.22)
         box(steel, u, (rd0 + P.d1) / 2, ry - 0.2, 0.16, 0.22, P.d1 - rd0)
         const p = at(u + 6 > R1 ? u : u + 6, dc - 0.6)
-        glow.add(p.x, ry - 0.3, p.z, 0xffe6c8, 5, 1.2, 0, 0.5)
+        glow.add(p.x, ry - 0.3, p.z, 0xffe6c8, 5, 1.2, 0, 2.5)
       }
       // 駅名標
       const nm = signMat(nameTex(S.name, S.en))
       for (const u of [-20, 0, 20]) {
-        for (const ang of [0, Math.PI]) plate(nm, u, 55.4, ry - 1.05, 3.6, 0.9, ang, 0.035)
+        for (const ang of [0, Math.PI]) plate(nm, u, 55.4, ry - 1.05, 3.6, 0.9, ang, 0.06)
         box(dark, u, 55.4, ry - 1.05, 3.7, 0.98, 0.06)
         for (const e of [-1.5, 1.5]) box(steel, u + e, 55.4, ry - 0.43, 0.03, 0.34, 0.03)
       }
-      plate(nm, -L * 0.45, P.d1 + 0.01, Y - 0.55, 4.2, 1.05, 0, 0.02)
+      plate(nm, -L * 0.45, P.d1 + 0.01, Y - 0.55, 4.2, 1.05, 0, 0.07)
       for (const u of [-18, -6, 6, 18]) {
         box(wood, u, P.d1 - 1.3, Y + 0.45, 2.2, 0.08, 0.5); box(wood, u, P.d1 - 1.05, Y + 0.75, 2.2, 0.45, 0.06)
         for (const e of [-0.9, 0.9]) box(steel, u + e, P.d1 - 1.25, Y + 0.22, 0.08, 0.44, 0.45)
@@ -202,13 +203,13 @@ export class Stations {
       const GL = F + 4, B0 = Y - 0.5, B1 = Y + 3.8, [n0, n1] = P.doorN, [e0, e1] = P.doorE
       // 北の壁（街側）: 階段の部分は下が壁、コンコースの部分は下がガラス張りと出入口。上はどこも帯状の窓
       wallU(wall, U0, H0, dN, F - 0.2, B0)
-      wallU(glass, H0, n0, dN, F, GL); wallU(glass, n1, U1, dN, F, GL); wallU(glass, n0, n1, dN, F + 3, GL)
+      wallU(glass, H0, n0, dN, F - 0.2, GL); wallU(glass, n1, U1, dN, F - 0.2, GL); wallU(glass, n0, n1, dN, F + 3, GL)
       wallU(wall, H0, U1, dN, GL, B0)
       // 南の壁（線路側）
       wallU(wall, U0, U1, dS, F - 0.2, B0)
       for (const dw of [dN, dS]) { wallU(glass, U0, U1, dw, B0, B1); wallU(wall, U0, U1, dw, B1, YR) }
       // 線路の先の端の壁: 下はガラス張りと出入口、上に駅名
-      wallD(glass, uE, P.bd0, e0, F, GL); wallD(glass, uE, e1, P.bd1, F, GL); wallD(glass, uE, e0, e1, F + 3, GL)
+      wallD(glass, uE, P.bd0, e0, F - 0.2, GL); wallD(glass, uE, e1, P.bd1, F - 0.2, GL); wallD(glass, uE, e0, e1, F + 3, GL)
       wallD(wall, uE, P.bd0, P.bd1, GL, YR)
       // ホーム側の端の壁: ホームの床より下はふさぎ、上は階段の口を開ける
       wallD(wall, uI, P.bd0, P.bd1, F - 0.2, Y - 0.7)
@@ -224,23 +225,23 @@ export class Stations {
       box(roof, U1 + 1.1, (e0 + e1) / 2, GL + 0.3, 2.2, 0.2, e1 - e0 + 2)
       // 外壁の駅名
       const fm = signMat(facadeTex(S.name, S.en), 1.3)
-      plate(fm, U1, bdc, (GL + B0) / 2 + 0.6, 6.2, 1.94, Math.PI / 2, 0.02)
-      plate(fm, (n0 + n1) / 2 - 3, P.bd1, (GL + B0) / 2 + 0.3, 7.0, 2.19, 0, 0.02)
+      plate(fm, U1, bdc, (GL + B0) / 2 + 0.6, 6.2, 1.94, Math.PI / 2, 0.08)
+      plate(fm, (n0 + n1) / 2 - 3, P.bd1, (GL + B0) / 2 + 0.3, 7.0, 2.19, 0, 0.08)
       // 外の当たり判定（コンコースの周り）。階段の脇の壁は、ホームの端の高さで邪魔をしないよう少し離して置く
       const wallHit = (u0: number, u1: number, d: number) => solid((u0 + u1) / 2, d, u1 - u0, T)
       wallHit(U0 + 0.6, n0, dN); wallHit(n1, U1, dN); wallHit(U0 + 0.6, U1, dS)
       solid(uE, (P.bd0 + e0) / 2, T, e0 - P.bd0); solid(uE, (e1 + P.bd1) / 2, T, P.bd1 - e1)
 
       // ---- 駅舎の中 ----
-      run(floor, H0, U1 - T, bdc, F - 0.1, 0.2, P.bd1 - P.bd0 - 2 * T)
+      run(floor, U0 + T, U1 - T, bdc, F - 0.15, 0.3, P.bd1 - P.bd0 - 2 * T)
       // コンコースの天井（階段の吹き抜けとの境から先）と照明
       const CH = F + 4.6
       run(wall, H0 + 0.5, U1 - T, bdc, CH + 0.15, 0.3, P.bd1 - P.bd0 - 2 * T)
-      for (const d of [55.6, 58.0, 60.2]) run(strip, H0 + 1.2, U1 - 1, d, CH - 0.02, 0.03, 0.22)
-      for (let u = H0 + 2; u < U1 - 1; u += 3.5) for (const d of [55.6, 60.2]) { const p = at(u, d); glow.add(p.x, CH - 0.25, p.z, 0xfff0dc, 3, 0.9, 0, 0.3) }
+      for (const d of [55.6, 58.0, 60.2]) run(strip, H0 + 1.2, U1 - 1, d, CH, 0.06, 0.22)
+      for (let u = H0 + 2; u < U1 - 1; u += 3.5) for (const d of [55.6, 60.2]) { const p = at(u, d); glow.add(p.x, CH - 0.25, p.z, 0xfff0dc, 3, 0.9, 0, 1.5) }
       // 階段の吹き抜けの天井の照明
-      for (const d of [55.8, 59.8]) run(strip, U0 + 1, H0, d, YT - 0.02, 0.03, 0.2)
-      for (let u = U0 + 3; u < H0; u += 6) { const p = at(u, (P.sd0 + P.sd1) / 2); glow.add(p.x, YT - 0.4, p.z, 0xfff0dc, 5, 1.0, 0, 0.5) }
+      for (const d of [55.8, 59.8]) run(strip, U0 + 1, H0, d, YR, 0.06, 0.2)
+      for (let u = U0 + 3; u < H0; u += 6) { const p = at(u, (P.sd0 + P.sd1) / 2); glow.add(p.x, YR - 0.4, p.z, 0xfff0dc, 5, 1.0, 0, 2.5) }
 
       // 大階段: ホームから 2 段の階段と中ほどの踊り場でコンコースへ
       const sd = (P.sd0 + P.sd1) / 2, sw = P.sd1 - P.sd0, f = (P.run - P.land) / 2, riser = 0.17, mid = stairY(i, f)
@@ -253,7 +254,7 @@ export class Stations {
         for (let k = 1; k < 5; k++) { const t = L + t0 + (k / 5) * f, yy = stairY(i, t - L); box(steel, t, sd, yy + 0.45, 0.04, 0.9, 0.04) }
       }
       box(slab, L + f + P.land / 2, sd, mid - 0.3, P.land + 0.04, 0.6, sw)
-      box(wall, L + f + P.land / 2, sd, (mid + F) / 2 - 0.3, 0.9, mid - F - 0.6, 3)
+      box(wall, L + f + P.land / 2, sd, (mid + F) / 2 - 0.4, 0.9, mid - F - 0.4, 3)
       for (const e of [P.sd0 + 0.12, P.sd1 - 0.12]) box(steel, L + f + P.land / 2, e, mid + 0.9, P.land, 0.05, 0.05)
 
       // 改札: 5 台の改札機が並び、間の 4 本の通路（幅広の通路）を通る。人が近づくと通路の扉が開く
@@ -261,7 +262,7 @@ export class Stations {
       for (const d of cab) {
         box(gateBody, G, d, F + 0.5, 1.6, 1.0, 0.26)
         box(dark, G, d, F + 1.01, 1.62, 0.02, 0.28)
-        for (const e of [-1, 1]) { box(blue, G + e * 0.5, d, F + 1.03, 0.24, 0.02, 0.2); box(green, G + e * 0.79, d, F + 0.86, 0.02, 0.08, 0.14) }
+        for (const e of [-1, 1]) { box(blue, G + e * 0.5, d, F + 1.035, 0.24, 0.03, 0.2); box(green, G + e * 0.81, d, F + 0.86, 0.03, 0.08, 0.14) }
         solid(G, d, 1.6, 0.2)
       }
       for (let j = 0; j < cab.length - 1; j++) {
@@ -277,18 +278,18 @@ export class Stations {
       const board = new Board(i)
       this.boards.push(board)
       board.draw({ at: -1, wait: 0, eta: () => 999 } as unknown as Tram)
-      plate(signMat(board.tex, 1.25), G + 0.9, sd, F + 3.4, 3.9, 0.975, Math.PI / 2, 0.04)
-      plate(signMat(exitTex(), 1.2), G + 0.9, sd, F + 3.4, 3.9, 0.975, -Math.PI / 2, 0.04)
+      plate(signMat(board.tex, 1.25), G + 0.9, sd, F + 3.4, 3.9, 0.975, Math.PI / 2, 0.065)
+      plate(signMat(exitTex(), 1.2), G + 0.9, sd, F + 3.4, 3.9, 0.975, -Math.PI / 2, 0.065)
       box(dark, G + 0.9, sd, F + 3.4, 0.07, 1.05, 4.0)
       for (const e of [-1.6, 1.6]) box(steel, G + 0.9, sd + e, F + 4.05, 0.03, 0.9, 0.03)
       // 券売機と運賃表（改札の外、南の壁ぎわ）
       for (const u of [69, 70.15, 71.3]) {
         box(gateBody, u, P.bd0 + T + 0.35, F + 0.9, 1.0, 1.8, 0.7)
-        box(screen, u, P.bd0 + T + 0.71, F + 1.15, 0.62, 0.46, 0.02)
-        box(blue, u, P.bd0 + T + 0.71, F + 1.62, 0.8, 0.12, 0.02)
+        box(screen, u, P.bd0 + T + 0.7, F + 1.15, 0.62, 0.46, 0.06)
+        box(blue, u, P.bd0 + T + 0.7, F + 1.62, 0.8, 0.12, 0.06)
         solid(u, P.bd0 + T + 0.35, 1.0, 0.7)
       }
-      plate(signMat(fareTex(i), 1.1), 70.15, P.bd0 + T, F + 2.65, 3.4, 0.956, 0, 0.01)
+      plate(signMat(fareTex(i), 1.1), 70.15, P.bd0 + T, F + 2.65, 3.4, 0.956, 0, 0.04)
       // 自動扉（北と線路の先の端）: 2 枚の引き戸が左右へ開く
       const door = (c: THREE.Vector3, closed: THREE.Vector3[], open: THREE.Vector3[], su: number, sdd: number, ry: number) => {
         closed.forEach((q, k) => {
@@ -302,7 +303,7 @@ export class Stations {
         door(v3((n0 + n1) / 2, dN, F), [v3(n0 + h / 2, dN - 0.12, y), v3(n1 - h / 2, dN - 0.12, y)], [v3(n0 - h / 2 + 0.2, dN - 0.12, y), v3(n1 + h / 2 - 0.2, dN - 0.12, y)], h, 0.05, a) }
       { const a = at(uE, (e0 + e1) / 2).a, h = (e1 - e0) / 2, y = F + 1.5
         door(v3(uE, (e0 + e1) / 2, F), [v3(uE - 0.12, e0 + h / 2, y), v3(uE - 0.12, e1 - h / 2, y)], [v3(uE - 0.12, e0 - h / 2 + 0.2, y), v3(uE - 0.12, e1 + h / 2 - 0.2, y)], 0.05, h, a) }
-      for (const [u, d] of [[(n0 + n1) / 2, P.bd1 + 0.9], [U1 + 0.9, (e0 + e1) / 2]] as const) { const p = at(u, d); glow.add(p.x, GL + 0.1, p.z, 0xffe6c8, 2.5, 1.0, 0, 0.3) }
+      for (const [u, d] of [[(n0 + n1) / 2, P.bd1 + 0.9], [U1 + 0.9, (e0 + e1) / 2]] as const) { const p = at(u, d); glow.add(p.x, GL + 0.1, p.z, 0xffe6c8, 2.5, 1.0, 0, 1.2) }
 
       // ホームとコンコースの人
       for (let k = 0; k < 6; k++) {

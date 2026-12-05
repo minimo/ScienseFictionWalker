@@ -500,6 +500,8 @@ export interface Berth { route: Route; stop: number; boat?: Tender; eta: number;
 export class Route {
   boats: Tender[] = []
   private door = 0
+  /** 出ていった艇のために扉を開けておく残りの秒数 */
+  private hold = 0
   constructor(private fleet: Fleet, public ship: Ship, def: (typeof ROUTES)[string], group: THREE.Group) {
     def.spots.forEach(([x, z], i) => {
       const b = new Tender(new THREE.Vector3(x, STREET_Y + LEG, z), ship, def.out, def.back)
@@ -512,8 +514,11 @@ export class Route {
   update(dt: number) {
     const ok = this.ready()
     for (const b of this.boats) b.update(dt, ok)
-    // 格納庫の扉: 艇が近づくと開き、離れると閉じる
-    const want = this.boats.some(b => b.nearHangar()) ? 1 : 0
+    // 格納庫の扉: 艇が近づくと開き、中に着いたら閉じる。出発の少し前に開け、艇が出て少ししてから閉じる（扉は 4 秒で開閉）
+    const H0 = this.ship.hangar!, inv0 = this.ship.group.matrixWorld.clone().invert()
+    for (const b of this.boats) { const st = b.state(); if (st.leg === 1 && H0.inside(b.group.position.clone().applyMatrix4(inv0))) this.hold = 6 }
+    this.hold = Math.max(0, this.hold - dt)
+    const want = this.hold > 0 || this.boats.some(b => { const st = b.state(); return st.at === 1 ? ok && st.wait < 6 : st.leg === 0 && b.nearHangar() }) ? 1 : 0
     this.door += Math.sign(want - this.door) * Math.min(Math.abs(want - this.door), dt * 0.25)
     this.ship.hangar!.open(THREE.MathUtils.smootherstep(this.door, 0, 1))
     this.ship.hangarOpen = this.door

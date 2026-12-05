@@ -211,15 +211,16 @@ class Actor {
     this.last.copy(w.p)
     this.lag += dt
     this.root.visible = seen
+    // 位置と向きは毎コマ合わせる（動きの計算を間引くコマでも、動いている船の中で人物が遅れないように）
+    this.root.position.copy(w.p)
+    if (w.q) this.root.quaternion.copy(w.q); else this.root.rotation.set(0, w.a, 0)
+    this.root.scale.setScalar(w.s)
     if (!seen || (dist > HALF && (++this.tick & 1))) return
     const sh = dist < SHADOW
     if (sh !== this.shadow) { this.shadow = sh; for (const m of this.meshes) m.castShadow = sh }
     const k = THREE.MathUtils.smoothstep(this.v, 0.15, 0.5)
     this.walk.weight = k; this.idle.weight = 1 - k
     this.walk.timeScale = THREE.MathUtils.clamp(this.v / (this.pace * w.s), 0.5, 1.8)
-    this.root.position.copy(w.p)
-    if (w.q) this.root.quaternion.copy(w.q); else this.root.rotation.set(0, w.a, 0)
-    this.root.scale.setScalar(w.s)
     const lag = this.lag
     this.mixer.update(this.lag)
     this.lag = 0

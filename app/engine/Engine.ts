@@ -763,6 +763,7 @@ export class Engine {
     this.move(dt)
     this.setSpace()
     this.rebake()
+    this.life.people(dt, this.cam)
     // 近景の影はカメラ周辺だけに落とす。範囲の中心は視点の前方 55 m だが、そこから 25 m 以上ずれたときだけ動かす
     // （見回すたびに影マップを動かすと、細い影の縁や床の影がちらつく）。動かすときは太陽から見た座標系でテクセル単位にそろえる
     const c = this.cam.position, d = U.uSunDir.value

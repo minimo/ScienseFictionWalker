@@ -180,6 +180,14 @@ export class Life {
     return want
   }
 
+  /**
+   * 近くの人を本物の人物に差し替えて動かす。船や乗り物が動いたあと、視点が決まったあとに呼ぶ
+   * （先に呼ぶと、動いている船の中の人物が 1 コマ前の位置に描かれて床に沈んだり浮いたりする）
+   */
+  people(dt: number, cam: THREE.Camera) {
+    this.humans.update(dt, cam, this.bodies)
+  }
+
   update(t: number, dt: number, cam?: THREE.Camera) {
     const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), p = new THREE.Vector3(), sc = new THREE.Vector3()
     const eye = cam?.position, close = (x: number, z: number) => !!eye && (x - eye.x) ** 2 + (z - eye.z) ** 2 < PAUSE_R * PAUSE_R
@@ -223,7 +231,6 @@ export class Life {
       b.p.copy(p)
       this.walk.set(i, m.compose(p, q.setFromAxisAngle(up, b.a), sc.set(b.s, b.s, b.s)))
     })
-    if (cam) this.humans.update(dt, cam, this.bodies)
 
     const D = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute

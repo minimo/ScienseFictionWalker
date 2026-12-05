@@ -97,6 +97,8 @@ interface Gate { ship: Ship; top: THREE.Vector3; bot: THREE.Vector3 }
 /** 光柱の昇降。up は乗船、go は昇降中（下船は暗転してから降り始める） */
 interface Lift extends Gate { up: boolean; go: boolean; t: number; dur: number; from: THREE.Vector3; deck?: THREE.Vector3 }
 const next = () => new Promise(r => setTimeout(r, 16))
+/** よくある画面の書き換え回数（Hz）。見た FPS の最大から、どれに張り付いているかを見積もる */
+const HZ = [60, 75, 90, 100, 120, 144, 165, 240]
 
 /** 原点（離島ターミナルの街側の端）の向き: ワールドの X = 西、Y = 上、Z = 北 を、地球の中心から見た向きに移す */
 const GEO0 = (() => {
@@ -156,12 +158,12 @@ export class Engine {
   private pr = 1
   /** 近景の影の範囲の中心と、そのときの太陽の向き */
   private shadowAt = new THREE.Vector3(); private shadowSun = new THREE.Vector3()
-  /** 起動時の解像度（自動調整の上限）と、解像度を上げるまでに軽い状態が続くべき秒数、最後に上げた時刻 */
-  private prTop = 1.5; private wait = 8; private upAt = -1e9; private nextPr = 0; private slow = 0; private fast = 0
+  /** 起動時の解像度（自動調整の上限）、見た FPS の最大（ゆっくり減らす）、解像度を上げるまでに軽い状態が続くべき秒数、最後に上げた時刻 */
+  private prTop = 1.5; private top = 0; private wait = 8; private upAt = -1e9; private nextPr = 0; private slow = 0; private fast = 0
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number }) => void = () => {}
+  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -940,7 +942,7 @@ export class Engine {
     return `${on.ship.name}　${on.label()}${eta}`
   }
   private emit() {
-    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps })
+    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop })
   }
   start() {
     this.last = performance.now()
@@ -958,8 +960,12 @@ export class Engine {
         this.acc = this.frames = 0
         // 描画負荷に応じて解像度を自動調整。軽くなれば起動時の解像度まで戻す。
         // 上げた直後にまた重くなったときは、次に上げるまでの待ちを倍にして上げ下げの往復を防ぎ、上げた解像度が 30 秒もてば待ちを縮める
+        // 上げるのは、画面の書き換えに張り付いている（余裕が測れない）か、上げても 45 FPS 以上出る見込みのとき。
+        // 見込みは、1 フレームの時間の半分が描く画素の数に比例するとみる。一時的に下回った秒は数え直さず、2 秒分だけ差し引く
+        this.top = Math.max(this.fps, this.top * 0.995)
+        const hz = HZ.find(h => h >= this.top * 0.97) ?? this.top, up = Math.min(this.prTop, this.pr + 0.1)
         this.slow = this.fps < 38 ? this.slow + 1 : 0
-        this.fast = this.fps > 57 ? this.fast + 1 : 0
+        this.fast = this.fps > hz * 0.92 || this.fps / (0.5 + 0.5 * (up / this.pr) ** 2) > 45 ? this.fast + 1 : Math.max(0, this.fast - 2)
         if (this.slow >= 2 && this.pr > 0.7) {
           if (t - this.upAt < 6000) this.wait = Math.min(64, this.wait * 2)
           this.nextPr = Math.max(0.7, this.pr - 0.15)

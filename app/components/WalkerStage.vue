@@ -8,7 +8,7 @@ const error = ref('')
 const started = ref(false)
 const help = ref(true)
 const views = ref<{ name: string; sub: string }[]>([])
-const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0 })
+const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0, pr: 0, prTop: 0 })
 let engine: Engine | undefined
 let dead = false
 
@@ -123,7 +123,11 @@ function enter(i?: number) {
     <!-- 地図データの利用条件により、表示切替に関わらず常に出す -->
     <p class="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>　標高: <a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院 標高タイル</a>を加工</p>
     <!-- タイトル画面から表示する -->
-    <p v-if="help && st.fps" class="fps">{{ Math.round(st.fps) }} <small>FPS</small></p>
+    <div v-if="help && st.fps" class="fps">
+      <p>{{ Math.round(st.fps) }} <small>FPS</small></p>
+      <!-- 描画解像度（画面の画素に対する倍率）と、自動調整で戻せる上限 -->
+      <p class="pr">解像度 {{ st.pr.toFixed(2) }}<small> / {{ st.prTop.toFixed(2) }}</small></p>
+    </div>
   </div>
 </template>
 
@@ -152,11 +156,14 @@ small { display: block; opacity: .68; font-size: 12px; margin-top: 3px; }
 dl { display: grid; grid-template-columns: auto auto; gap: 3px 14px; margin: 0; font-size: 12px; justify-content: start; }
 dt { color: #ffcf9f; } dd { margin: 0; opacity: .85; }
 .act { position: absolute; left: 50%; bottom: 15%; transform: translateX(-50%); margin: 0; padding: 9px 18px; background: rgb(8 10 16 / .62); border-radius: 2px; font-size: 14px; }
-.fps { position: absolute; right: 24px; top: 18px; margin: 0; font-size: 20px; font-weight: 300; font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 1px 6px rgb(0 0 0 / .7); }
+.fps { position: absolute; right: 24px; top: 18px; text-align: right; font-size: 20px; font-weight: 300; font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 1px 6px rgb(0 0 0 / .7); }
 .credit { position: absolute; right: 12px; bottom: 8px; margin: 0; font-size: 11px; opacity: .8; text-shadow: 0 1px 4px rgb(0 0 0 / .8); }
 .credit a { color: inherit; }
+.fps p { margin: 0; }
 .fps small { display: inline; margin: 0; }
-.export { position: absolute; right: 24px; top: 58px; width: min(320px, calc(100vw - 48px)); box-sizing: border-box; padding: 18px 20px; background: rgb(8 10 16 / .84); border-radius: 2px; font-size: 14px; }
+.fps .pr { margin-top: 2px; font-size: 12px; opacity: .85; }
+.fps .pr small { opacity: .7; }
+.export { position: absolute; right: 24px; top: 78px; width: min(320px, calc(100vw - 48px)); box-sizing: border-box; padding: 18px 20px; background: rgb(8 10 16 / .84); border-radius: 2px; font-size: 14px; }
 .export h2 { margin: 0 0 10px; font-size: 16px; font-weight: 500; }
 .export button { display: flex; justify-content: space-between; width: 100%; padding: 9px 0; border-bottom: 1px solid rgb(255 255 255 / .12); }
 .export button span { color: #ffb878; }

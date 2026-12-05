@@ -427,7 +427,7 @@ export class Fleet {
   flights: Flight[] = []
   /** glTF 書き出しの対象（file は拡張子なしのファイル名） */
   catalog: { file: string; name: string; ship: Ship }[] = []
-  shuttles: { o: THREE.Group; r: number; h: number; sp: number; ph: number; cx: number; cz: number; e: number }[] = []
+  shuttles: { o: THREE.Group; r: number; h: number; sp: number; ph: number; cx: number; cz: number; e: number; rot: THREE.Object3D[] }[] = []
   constructor() {
     let layers = 0
     const add = (s: Ship, x: number, y: number, z: number, ry: number) => {
@@ -459,21 +459,55 @@ export class Fleet {
     proto.finish()
     this.catalog.push({ file: 'shuttle', name: '小型シャトル', ship: proto })
     proto.su.uShMat.value.makeTranslation(9, 9, 9)
+    // 4 ローターのドローン: 中央の胴体から斜め 4 方向へ腕を伸ばし、先端のモーターの上でローターを回す
+    const drone = new Ship('drone', 6, 20)
+    drone.su.uWin.value = 0.1
+    drone.hull(new Loft([[-5, 2.4, 1, 1, 0, 0.2, 2.5], [-3, 5, 1.7, 1.4, 0, 0, 2.8], [2, 5, 1.7, 1.4, 0, 0, 2.8], [5, 3.2, 1.2, 1, 0, -0.2, 2.4], [6.5, 0.6, 0.3, 0.3, 0, -0.3, 2]]), { color: 0xd5d6da, panel: 3 }, { segU: 32, segV: 28 })
+    const ARM = 8, R = 4.6 // 腕の先端（x, z の絶対値）とローター半径
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      drone.cyl([sx * 1.6, 0.5, sz * 1.6], [sx * ARM, 0.9, sz * ARM], 0.45, 0.35, true)
+      drone.cyl([sx * ARM, -0.3, sz * ARM], [sx * ARM, 1.6, sz * ARM], 0.85, 0.75)
+      drone.cyl([sx * ARM, 1.6, sz * ARM], [sx * ARM, 1.9, sz * ARM], 0.3, 0.3) // ローター軸
+      drone.cyl([sx * 2.2, -1, sz * 1.8], [sx * 2.6, -2.8, sz * 2.4], 0.18) // 脚
+    }
+    for (const sz of [-1, 1]) drone.cyl([-4, -2.9, sz * 2.4], [4.4, -2.9, sz * 2.4], 0.22, 0.22, true) // 着陸そり
+    drone.sphere(4.2, -1.3, 0, 0.8, false) // 機首下のセンサー
+    drone.box(-0.5, -1.6, 0, 4, 0.6, 2.6) // 胴体下の荷台
+    drone.finish()
+    drone.su.uShMat.value.makeTranslation(9, 9, 9)
+    this.catalog.push({ file: 'drone', name: '4 ローターのドローン', ship: drone })
+    // ローターは別部品にして毎フレーム回す。羽根 2 枚 + 回転の残像の円盤
+    const rotor = new Ship('rotor', 7, R)
+    rotor.box(0, 0, 0, R * 2, 0.07, 0.55, [0, 0, 0.06])
+    rotor.cyl([0, -0.15, 0], [0, 0.2, 0], 0.35)
+    rotor.finish()
+    rotor.su.uShMat.value.makeTranslation(9, 9, 9)
+    const blur = new THREE.Mesh(new THREE.CircleGeometry(R, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x30343a, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }))
+    rotor.group.add(blur)
     const dots = [0xffffff, 0xff4030]
     for (let i = 0; i < 11; i++) {
-      const o = new THREE.Group()
-      const b = proto.group.clone()
+      const isDrone = i % 4 >= 2 // 11 機のうち 5 機
+      const o = new THREE.Group(), rot: THREE.Object3D[] = []
+      const b = (isDrone ? drone : proto).group.clone()
       b.rotation.y = -Math.PI / 2 // 船首(+X)を +Z に向ける
       o.add(b)
+      if (isDrone) for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        const r = rotor.group.clone()
+        r.position.set(sx * ARM, 1.95, sz * ARM)
+        r.rotation.y = (sx * sz > 0 ? 0 : 0.8) // 隣り合う羽根の向きをずらす
+        r.userData.dir = sx * sz // 対角のローター同士で同じ向きに回す
+        b.add(r); rot.push(r)
+      }
       dots.forEach((c, k) => {
         const m = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex(), color: new THREE.Color(c).multiplyScalar(2.4), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }))
         m.scale.setScalar(k ? 5 : 7)
-        m.position.set(0, k ? 4 : 0, k ? 0 : 17)
+        if (isDrone) m.position.set(0, k ? 2.2 : -1.3, k ? 0 : 5.2)
+        else m.position.set(0, k ? 4 : 0, k ? 0 : 17)
         o.add(m)
       })
       o.scale.setScalar(0.8 + (i % 3) * 0.5)
       this.group.add(o)
-      this.shuttles.push({ o, r: 420 + i * 150, h: 840 + (i * 67) % 330, sp: (0.05 + (i % 4) * 0.008) * (i % 2 ? 1 : -1), ph: i * 1.7, cx: 200 + (i % 3) * 260, cz: -900 + (i % 2) * 350, e: 0.55 + (i % 3) * 0.2 })
+      this.shuttles.push({ o, r: 420 + i * 150, h: 840 + (i * 67) % 330, sp: (0.05 + (i % 4) * 0.008) * (i % 2 ? 1 : -1), ph: i * 1.7, cx: 200 + (i % 3) * 260, cz: -900 + (i % 2) * 350, e: 0.55 + (i % 3) * 0.2, rot })
     }
   }
   updateLod(cam: THREE.Vector3, pxRad: number) { this.ships.forEach(s => s.updateLod(cam, pxRad)) }
@@ -512,6 +546,7 @@ export class Fleet {
       const a = s.ph + t * s.sp
       at(a, s.o.position)
       s.o.lookAt(at(a + Math.sign(s.sp) * 0.02, q)) // Object3D.lookAt は +Z を目標へ向けるので、少し先の位置を見る
+      for (const r of s.rot) r.rotation.y += dt * 31 * r.userData.dir
     }
   }
 }

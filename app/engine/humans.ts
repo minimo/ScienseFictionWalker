@@ -479,11 +479,11 @@ export class Humans {
 
   private head = new THREE.Vector3()
   /**
-   * 顔を向ける先: 近く（7m 以内）を通る視点には 6 割の人が、すれ違う人（3.5m 以内の一番近い人）には半分の人が顔を向ける
+   * 顔を向ける先: 近く（3.5m 以内）を通る視点には 6 割の人が、すれ違う人（3.5m 以内の一番近い人）には半分の人が顔を向ける
    */
   private lookAt(ac: Actor, d: number, eye: THREE.Vector3) {
     const w = ac.who!
-    if (d < 7 && d > 0.8 && w.seed * 31 % 1 < 0.6) return eye
+    if (d < 3.5 && d > 0.8 && w.seed * 31 % 1 < 0.6) return eye
     if (w.seed * 17 % 1 >= 0.5) return null
     let best: Person | null = null, bd = 3.5 * 3.5
     for (const o of this.actors) {

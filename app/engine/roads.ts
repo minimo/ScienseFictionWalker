@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { ROADS } from './roads-data'
-import { SDF, TOWN, blocked, bytes, coast, height, inTown, rng, shore } from './world'
+import { SDF, TOWN, blocked, bytes, coast, height, inTkVillage, inTown, rng, shore } from './world'
 
 // 実際の道路網。描画は地面のシェーダーが行い（地形にそのまま沿う）、街灯・車・歩行者も同じ線分を使う。
 /** 種別ごとの車道の半幅（実測値がないため見立て）。0 国道・主要道 1 県道 2 一般道 3 生活道路 4 構内路 5 農道 6 歩道 */
@@ -131,7 +131,7 @@ export function placeLamps(density: (x: number, z: number) => number) {
     for (let q = Math.ceil(s.u / gap); q * gap < s.u + s.len; q++) {
       const t0 = q * gap - s.u, sd = q % 2 ? 1 : -1, o = s.hw + 0.8
       const x = s.ax + ux * t0 + uz * sd * o, z = s.az + uz * t0 - ux * sd * o
-      if (density(x, z) < (s.type < 2 ? 0.3 : 0.75) || onStrip(x, z) || roadGap(x, z) < 0.4 || blocked(x, z, 0.35)) continue
+      if (density(x, z) < (s.type < 2 ? 0.3 : 0.75) || onStrip(x, z) || roadGap(x, z) < 0.4 || blocked(x, z, 0.35) || inTkVillage(x, z) > 0.3) continue // 竹富の集落に街灯はない
       const ry = Math.atan2(-uz * sd, ux * sd), lx = x + Math.sin(ry) * REACH, lz = z + Math.cos(ry) * REACH
       const i = Math.floor((lx - RG.x0) / RG.s), j = Math.floor((lz - RG.z0) / RG.s), c = j * RG.w + i
       if (used.has(c)) continue

@@ -63,6 +63,7 @@ export const U = {
   /** 海岸線までの符号付き距離 */
   uCoast: { value: null as THREE.Texture | null },
   uCoastK: { value: null as THREE.Texture | null },
+  uTake: { value: null as THREE.Texture | null },
   /** 道路の格子・線分（roads.ts）と、街灯の位置 */
   uRoadG: { value: null as THREE.Texture | null }, uRoadL: { value: null as THREE.Texture | null }, uLamp: { value: null as THREE.Texture | null },
   uRefl: { value: null as THREE.Texture | null },

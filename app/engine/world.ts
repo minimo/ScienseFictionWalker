@@ -3,6 +3,7 @@
 import { AIRPORT_DATA } from './airport-data'
 import { CAPE } from './cape-data'
 import { BEACHES, ISLETS, KABIRA } from './kabira-data'
+import { DISTRICT, HOSHINOYA, TK_BEACHES, TK_DEM, TK_DEM2 } from './taketomi-data'
 import { COAST, DEM, SHORE_NODES, SHORE_STEP, SHORE_X0 } from './island-data'
 
 export const STREET_Y = 4
@@ -240,9 +241,21 @@ export const ksdfData = /* @__PURE__ */ buildSdf(KSDF, [...coastRings, ...isletR
 /** 川平湾の小島（マジバナリを含む）からの距離。小島の水際は砂浜でなく岩にする */
 export const kisletData = /* @__PURE__ */ buildSdf(KSDF, [...isletRings, ...coastRings.slice(1).filter(r => r.every((v, i) => (i % 2 ? v > KSDF.z0 && v < KSDF.z0 + (KSDF.h - 1) * KSDF.s : v > KSDF.x0 && v < KSDF.x0 + (KSDF.w - 1) * KSDF.s)))])
 /** 川平湾の浜の格子（1 = 砂浜） */
-export const kbeachData = /* @__PURE__ */ (() => {
-  const { x0, z0, s, w, h } = KSDF, a = new Float32Array(w * h)
-  for (const r of beachRings) {
+export const kbeachData = /* @__PURE__ */ fill(KSDF, beachRings.map(r => Array.from(r)))
+const KX1 = KSDF.x0 + (KSDF.w - 1) * KSDF.s, KZ1 = KSDF.z0 + (KSDF.h - 1) * KSDF.s
+/** 竹富島の中か（島全体を覆う矩形、縁の 150 m でぼかす） */
+export const taketomiW = (x: number, z: number) => smooth(TKG.x0, TKG.x0 + 150, x) * smooth(TKX1, TKX1 - 150, x) * smooth(TKG.z0, TKG.z0 + 150, z) * smooth(TKZ1, TKZ1 - 150, z)
+/** 竹富島の集落（保存地区）の中か（0〜1） */
+export const inTkVillage = (x: number, z: number) => x < TKG.x0 || z < TKG.z0 || x > TKX1 || z > TKZ1 ? 0 : grid(tkDistrict, TKG.w, TKG.h, (x - TKG.x0) / TKG.s, (z - TKG.z0) / TKG.s)
+/** 川平湾の細かい海岸線を使う度合い（縁の 120 m で粗い格子へ移る） */
+export const kabiraW = (x: number, z: number) => smooth(KSDF.x0, KSDF.x0 + 120, x) * smooth(KX1, KX1 - 120, x) * smooth(KSDF.z0, KSDF.z0 + 120, z) * smooth(KZ1, KZ1 - 120, z)
+
+/** 竹富島の輪と線（taketomi-data.ts）を [x, z, ...] の m 単位に戻す */
+export const tkRing = (b: string) => Array.from(new Int16Array(bytes(b).buffer), (v, i) => (i % 2 ? v / 10 : (v + 70000) / 10))
+/** 多角形の中を 1 にした格子 */
+function fill({ x0, z0, s, w, h }: Grid, rings: number[][]) {
+  const a = new Float32Array(w * h)
+  for (const r of rings) {
     const n = r.length / 2
     for (let j = 0; j < h; j++) {
       const pz = z0 + j * s
@@ -255,10 +268,19 @@ export const kbeachData = /* @__PURE__ */ (() => {
     }
   }
   return a
-})()
-const KX1 = KSDF.x0 + (KSDF.w - 1) * KSDF.s, KZ1 = KSDF.z0 + (KSDF.h - 1) * KSDF.s
-/** 川平湾の細かい海岸線を使う度合い（縁の 120 m で粗い格子へ移る） */
-export const kabiraW = (x: number, z: number) => smooth(KSDF.x0, KSDF.x0 + 120, x) * smooth(KX1, KX1 - 120, x) * smooth(KSDF.z0, KSDF.z0 + 120, z) * smooth(KZ1, KZ1 - 120, z)
+}
+/** 竹富島の伝統的建造物群保存地区（集落）と浜の格子（r = 集落、g = 浜） */
+export const TKG = { x0: 5500, z0: -2350, s: 4, w: 751, h: 676 }
+export const tkDistrict = /* @__PURE__ */ fill(TKG, [tkRing(DISTRICT)])
+/** 星のや竹富島の建物のまわりの庭（白砂）。建物の外接矩形を 2.2 m 広げた輪 */
+const gardenRing = ([x, z, w, d, ry]: number[]) => {
+  const c = Math.cos(ry!), s = Math.sin(ry!), a = w! / 2 + 2.2, b = d! / 2 + 2.2
+  return [[-a, -b], [a, -b], [a, b], [-a, b]].flatMap(([u, v]) => [x! + u! * c + v! * s, z! - u! * s + v! * c])
+}
+/** 星のや竹富島の敷地（島じゅうの建物の箱は出さず、taketomi.ts で客室を建てる） */
+export const inHoshinoya = (x: number, z: number) => x > 5960 && x < 6230 && z > -1930 && z < -1660
+export const tkBeach = /* @__PURE__ */ fill(TKG, [...TK_BEACHES.map(tkRing), ...HOSHINOYA.map(gardenRing)])
+const TKX1 = TKG.x0 + (TKG.w - 1) * TKG.s, TKZ1 = TKG.z0 + (TKG.h - 1) * TKG.s
 
 const grid = (a: ArrayLike<number>, w: number, h: number, u: number, v: number) => {
   u = clamp(u, 0, w - 1.001); v = clamp(v, 0, h - 1.001)
@@ -287,6 +309,11 @@ uniform sampler2D uCoast,uCoastK;
 float kabiraW(vec2 p){ return smoothstep(${KSDF.x0.toFixed(1)},${(KSDF.x0 + 120).toFixed(1)},p.x)*smoothstep(${KX1.toFixed(1)},${(KX1 - 120).toFixed(1)},p.x)*smoothstep(${KSDF.z0.toFixed(1)},${(KSDF.z0 + 120).toFixed(1)},p.y)*smoothstep(${KZ1.toFixed(1)},${(KZ1 - 120).toFixed(1)},p.y); }
 /** 川平湾の細かい海岸線の格子: r = 海岸線からの距離、g = 浜、b = 小島からの距離 */
 vec3 kabiraC(vec2 p){ return texture2D(uCoastK,((p-vec2(${KSDF.x0.toFixed(1)},${KSDF.z0.toFixed(1)}))/${KSDF.s.toFixed(1)}+.5)/vec2(${KSDF.w}.,${KSDF.h}.)).rgb; }
+uniform sampler2D uTake;
+/** 竹富島の中か */
+float taketomiW(vec2 p){ return smoothstep(${TKG.x0.toFixed(1)},${(TKG.x0 + 150).toFixed(1)},p.x)*smoothstep(${TKX1.toFixed(1)},${(TKX1 - 150).toFixed(1)},p.x)*smoothstep(${TKG.z0.toFixed(1)},${(TKG.z0 + 150).toFixed(1)},p.y)*smoothstep(${TKZ1.toFixed(1)},${(TKZ1 - 150).toFixed(1)},p.y); }
+/** 竹富島の格子: r = 集落、g = 浜 */
+vec2 takeC(vec2 p){ return texture2D(uTake,((p-vec2(${TKG.x0.toFixed(1)},${TKG.z0.toFixed(1)}))/${TKG.s.toFixed(1)}+.5)/vec2(${TKG.w}.,${TKG.h}.)).rg; }
 /** 湾の内側（波が穏やかでエメラルド色の所） */
 float kabiraBay(vec2 p){ return smoothstep(650.,800.,p.x)*smoothstep(2000.,1850.,p.x)*smoothstep(12650.,12800.,p.y)*smoothstep(14150.,13900.,p.y); }
 const float SN[${SHORE_NODES.length}]=float[${SHORE_NODES.length}](${SHORE_NODES.map(n => n.toFixed(1)).join(',')});
@@ -309,16 +336,22 @@ const elevation = (x: number, z: number) => grid(demM, DEM.w, DEM.h, (x - DEM.x0
 
 /** 細かい標高格子（国土地理院 5 m）。縁の 120 m で粗い格子へ移る */
 // cliff: 海岸線から何 m で標高どおりの高さになるか（川平湾の小島は切り立っている）
-const patches = [{ ...CAPE, cliff: 20 }, { ...KABIRA, cliff: 3 }].map(p => ({ ...p, m: Float32Array.from(bytes(p.data), v => v * p.unit), x1: p.x0 + (p.w - 1) * p.s, z1: p.z0 + (p.h - 1) * p.s }))
+const patches = [{ ...CAPE, cliff: 20 }, { ...KABIRA, cliff: 3 }, { ...TK_DEM, cliff: 40 }, { ...TK_DEM2, cliff: 25 }].map(p => ({ ...p, m: Float32Array.from(bytes(p.data), v => v * p.unit), x1: p.x0 + (p.w - 1) * p.s, z1: p.z0 + (p.h - 1) * p.s }))
 type Patch = (typeof patches)[number]
 const patchW = (p: Patch, x: number, z: number) => smooth(p.x0, p.x0 + 120, x) * smooth(p.x1, p.x1 - 120, x) * smooth(p.z0, p.z0 + 120, z) * smooth(p.z1, p.z1 - 120, z)
 const patchElev = (p: Patch, x: number, z: number) => grid(p.m, p.w, p.h, (x - p.x0) / p.s, (z - p.z0) / p.s)
 /** 平久保埼灯台（北緯 24°36′32″ 東経 124°18′54″ の小丘の頂）。y は足元を均した高さ */
 export const LIGHTHOUSE = { x: -15998, z: 30067, y: patchElev(patches[0]!, -15998, 30067) }
 NO_TREES.push({ x: LIGHTHOUSE.x, z: LIGHTHOUSE.z, r: 60 }) // 灯台の丘は草地
+/** 赤山丘: なごみの塔の建つ公園の小山。5 m の標高では木と一緒に均されているので盛り足す。頂（r0 の内）は塔の足元で平ら。
+ *  OSM の塔の点は北の道の端に乗っているので、塔の座標（北緯 24.33072° 東経 124.08553°）を南北の道の間に合わせた所を中心にする */
+const AKA = { x: 7250.5, z: -745.6 }
+export const AKAYAMA = { ...AKA, r0: 4.5, r1: 10.5, y: patchElev(patches[2]!, AKA.x, AKA.z) + 2.2 }
+NO_TREES.push({ x: AKAYAMA.x, z: AKAYAMA.z, r: AKAYAMA.r0 + 1 }) // 塔のまわりの頂は広場
 /** 細かい標高の陸の高さ（海際の崖も残す） */
 const fine = (p: Patch, x: number, z: number, d: number) => {
   const y = STREET_Y + Math.max(0, patchElev(p, x, z) - STREET_Y) * smooth(0, p.cliff, d)
+  if (p === patches[2]) { const r = Math.hypot(x - AKAYAMA.x, z - AKAYAMA.z); return r < AKAYAMA.r1 ? lerp(y, AKAYAMA.y, smooth(AKAYAMA.r1, AKAYAMA.r0, r)) : y }
   return p === patches[0] ? lerp(y, LIGHTHOUSE.y, smooth(16, 7, Math.hypot(x - LIGHTHOUSE.x, z - LIGHTHOUSE.z))) : y
 }
 
@@ -372,7 +405,37 @@ export const blocked = (x: number, z: number, r: number) => (cells.get(cellKey(M
 })
 
 /** 歩行面の高さ（縁石・岸壁・桟橋を含む） */
+/** 歩ける細長い桟橋（a から b、半幅 hw、上面の高さ y）。竹富島の西桟橋など */
+export const DECKS: { ax: number; az: number; bx: number; bz: number; hw: number; y: number }[] = []
+const onDeck = (x: number, z: number, m = 0) => DECKS.find(k => {
+  const ux = k.bx - k.ax, uz = k.bz - k.az, L = Math.hypot(ux, uz), t = ((x - k.ax) * ux + (z - k.az) * uz) / (L * L)
+  return t > 0 && t < 1 && Math.abs(((x - k.ax) * uz - (z - k.az) * ux) / L) < k.hw - m
+})
+
+/** なごみの塔（上れる物見台）。taketomi.ts が建てたときに位置が入る（y は足元） */
+export const TOWER = { x: 0, z: 0, ry: 0, y: 0, on: false }
+/** 塔の局所寸法（階段のある正面が -z）: 見晴らし台の床の高さ、床の半幅、塔の外形の半幅、階段の x と z の範囲 */
+export const TW = { deck: 3.76, half: 1.03, outer: 1.25, sx0: 0.2, sx1: 0.8, sz0: -3.55, sz1: -1.15 }
+/** 塔の床の、足元からの高さ。塔の外は -1、塔身・手すり壁・階段の袖壁は Infinity */
+function towerFloor(x: number, z: number) {
+  if (!TOWER.on) return -1
+  const dx = x - TOWER.x, dz = z - TOWER.z
+  if (dx * dx + dz * dz > 25) return -1
+  const c = Math.cos(TOWER.ry), s = Math.sin(TOWER.ry), lx = dx * c - dz * s, lz = dx * s + dz * c
+  const stair = lx > TW.sx0 && lx < TW.sx1
+  if (stair && lz > TW.sz0 && lz <= TW.sz1) return (TW.deck * (lz - TW.sz0)) / (TW.sz1 - TW.sz0)
+  if (Math.abs(lx) < TW.half && Math.abs(lz) < TW.half) return TW.deck
+  if (stair && lz > TW.sz1 && lz < -TW.half + 0.01) return TW.deck // 手すり壁の階段の口
+  if (Math.abs(lx) < TW.outer && Math.abs(lz) < TW.outer) return Infinity
+  if (lz > TW.sz0 && lz < TW.sz1 && ((lx > TW.sx0 - 0.12 && lx <= TW.sx0) || (lx >= TW.sx1 && lx < TW.sx1 + 0.12))) return Infinity
+  return -1
+}
+
 export function walkHeight(x: number, z: number) {
+  const tf = towerFloor(x, z)
+  if (tf >= 0 && tf !== Infinity) return TOWER.y + tf
+  const dk = onDeck(x, z)
+  if (dk) return Math.max(dk.y, height(x, z))
   if (z < PIER.z0 && z > PIER.z1 - 12 && Math.abs(x - PIER.x) < PIER.w) return STREET_Y
   if (z < PIER.z0 && (onQuay(x, z) || onDock(x, z))) return STREET_Y
   if (Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR) return STREET_Y
@@ -390,7 +453,7 @@ const onPier = (x: number, z: number) =>
   || Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR - 1
 
 /** 歩いて立てる場所か（桟橋・岸壁・発着場、または波打ち際より陸側） */
-export const standable = (x: number, z: number) => onPier(x, z) || coast(x, z) >= -46
+export const standable = (x: number, z: number) => onPier(x, z) || !!onDeck(x, z, 0.5) || coast(x, z) >= -46
 
 /** 進行方向 1.5m 先までの平均勾配で登坂可否を判定（下りは制限しない） */
 function tooSteep(ox: number, oz: number, x: number, z: number) {
@@ -402,6 +465,16 @@ function tooSteep(ox: number, oz: number, x: number, z: number) {
 
 /** 移動後の座標を補正する */
 export function resolve(p: { x: number; z: number }, ox: number, oz: number, r = 0.35) {
+  // なごみの塔: 階段からだけ上り下りでき、袖壁と手すり壁は越えられない（0.6 m より大きい段差は越えない）
+  const f0 = Math.min(TW.deck, towerFloor(ox, oz))
+  if (f0 !== -1 || towerFloor(p.x, p.z) !== -1) {
+    const ok = (x: number, z: number) => { const f = towerFloor(x, z); return f !== Infinity && Math.abs(Math.max(0, f) - Math.max(0, f0)) < 0.6 }
+    if (!ok(p.x, p.z)) {
+      if (ok(p.x, oz)) p.z = oz
+      else if (ok(ox, p.z)) p.x = ox
+      else { p.x = ox; p.z = oz }
+    }
+  }
   // 桟橋の上にいたら端から落ちない
   const wasPier = oz < -3 && onPier(ox, oz) && walkHeight(ox, oz) === STREET_Y && height(ox, oz) < 3
   if (wasPier && p.z < -3 && !onPier(p.x, p.z)) {
@@ -410,7 +483,16 @@ export function resolve(p: { x: number; z: number }, ox: number, oz: number, r =
     else { p.x = ox; p.z = oz }
     return
   }
-  if (!onPier(p.x, p.z)) {
+  // 西桟橋のような歩ける桟橋の上では沖まで行けるが、両脇の海へは降りられない
+  const sea = (x: number, z: number) => !onDeck(x, z, 0.35) && coast(x, z) < -46
+  const dk = onDeck(ox, oz, 0.35)
+  if (dk && sea(p.x, p.z)) {
+    // 縁に沿って滑らせる（桟橋の幅の内側へ押し戻す）
+    const ux = dk.bx - dk.ax, uz = dk.bz - dk.az, L = Math.hypot(ux, uz)
+    const t = clamp(((p.x - dk.ax) * ux + (p.z - dk.az) * uz) / (L * L), 0.001, 0.999), m = dk.hw - 0.4
+    const s = clamp(((p.x - dk.ax) * uz - (p.z - dk.az) * ux) / L, -m, m)
+    p.x = dk.ax + ux * t + (uz / L) * s; p.z = dk.az + uz * t - (ux / L) * s
+  } else if (!onPier(p.x, p.z) && !onDeck(p.x, p.z, 0.35)) {
     // 波打ち際より沖へは出られない。岸へ向かう勾配に沿って押し戻す
     for (let i = 0; i < 3; i++) {
       const d = coast(p.x, p.z)

@@ -45,12 +45,12 @@ function leafTexture() {
 }
 
 /** 葉の材質。法線は樹冠の外向きに揃え、ふっくらした陰影にする */
-export const leafMaterial = () => patch(new THREE.MeshStandardMaterial({ map: leafTexture(), roughness: 0.62, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.38, alphaToCoverage: true }), {
-  key: 'foliage', lamps: true,
+export const leafMaterial = (key = 'foliage', tint = '', roughness = 0.62) => patch(new THREE.MeshStandardMaterial({ map: leafTexture(), roughness, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.38, alphaToCoverage: true }), {
+  key, lamps: true,
   vertPars: 'varying float vK;',
   vertPre: 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071); { float ph=uTime*1.3+instanceMatrix[3].x*.4+instanceMatrix[3].z*.3; transformed.xz+=vec2(sin(ph+position.y),cos(ph*.8+position.x))*.011*position.y; transformed+=sin(uTime*3.1+position.x*5.+position.z*4.+ph)*.012*normal; }',
   fragPars: 'varying float vK;',
-  color: 'diffuseColor.rgb*=mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.8+.45*vn(vWP.xz*.8+vWP.y*.7));',
+  color: 'diffuseColor.rgb*=mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.8+.45*vn(vWP.xz*.8+vWP.y*.7));' + tint,
   normal: 'normal=normalize(vNormal);',
   emis: '{ float tr=pow(max(dot(normalize(vWP-cameraPosition),uSunDir),0.),3.); totalEmissiveRadiance+=diffuseColor.rgb*vec3(.9,1.,.45)*uSunCol*tr*vColor.r*.35; }', // 逆光で透ける葉
 })
@@ -103,6 +103,13 @@ function limb(pts: V3[], r0: number, r1: number, seg: number, n = 6) {
 
 export interface Tree { wood: THREE.BufferGeometry; woodFar: THREE.BufferGeometry; near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry }
 type Lobe = [number, number, number, number, number]
+/** 遠景用: かたまりを凸凹の球にする */
+const blob = ([x, y, z, w, h]: Lobe, detail = 2) => {
+  const b = new THREE.IcosahedronGeometry(1, detail), p = b.attributes.position!
+  for (let i = 0; i < p.count; i++) { const k = 0.86 + 0.34 * vnoise(p.getX(i) * 2.6 + x * 5 + 40, p.getY(i) * 2.6 + p.getZ(i) * 1.9 + 40); p.setXYZ(i, x + p.getX(i) * w * k, y + p.getY(i) * h * k, z + p.getZ(i) * w * k) }
+  b.computeVertexNormals()
+  return b
+}
 /** 樹形 3 種: 横に広がる木（気根つき）、縦長に茂る木、丸い木 */
 export function treeModels(): Tree[] {
   const FORM: { lobes: Lobe[]; leaf: Leaf; size: number; fork: number; r: number; roots?: boolean }[] = [
@@ -119,18 +126,41 @@ export function treeModels(): Tree[] {
       for (let k = 0; k < 4; k++) { const a = k * 1.57 + r() * 1.2; wood.push(limb([m, [x * 0.8 + Math.cos(a) * w * 0.4, y - h * 0.2, z * 0.8 + Math.sin(a) * w * 0.4], [x + Math.cos(a) * w * 0.8, y + (r() - 0.35) * h * 0.7, z + Math.sin(a) * w * 0.8]], f.r * 0.22, 0.016, 4, 4)) }
       if (f.roots) for (let k = 0; k < 3; k++) { const a = r() * 6.28, u = 0.35 + r() * 0.5; wood.push(limb([[m[0] * 1.2 + Math.cos(a) * u, y - h * 0.3, m[2] * 1.2 + Math.sin(a) * u], [m[0] * 1.15 + Math.cos(a) * u * 0.9, 1.6, m[2] * 1.15 + Math.sin(a) * u * 0.9], [m[0] * 0.9 + Math.cos(a) * u * 0.6, r() < 0.5 ? -0.1 : 1.1, m[2] * 0.9 + Math.sin(a) * u * 0.6]], 0.022, 0.012, 4, 4)) }
     }
-    const blob = ([x, y, z, w, h]: Lobe) => {
-      const b = new THREE.IcosahedronGeometry(1, 2), p = b.attributes.position!
-      for (let i = 0; i < p.count; i++) { const k = 0.86 + 0.34 * vnoise(p.getX(i) * 2.6 + x * 5 + 40, p.getY(i) * 2.6 + p.getZ(i) * 1.9 + 40); p.setXYZ(i, x + p.getX(i) * w * k, y + p.getY(i) * h * k, z + p.getZ(i) * w * k) }
-      b.computeVertexNormals()
-      return b
-    }
     return {
       wood: mergeGeometries(wood)!, woodFar: limb([[0, -0.3, 0], [0.06, 1.5, 0.05], [0, 4, 0]], f.r * 1.3, f.r * 0.5, 3, 5),
-      near: cards(f.lobes, 620, f.size * 0.82, f.leaf, 11 + q), mid: cards(f.lobes, 190, f.size * 1.5, f.leaf, 21 + q), far: mergeGeometries(f.lobes.map(blob))!,
+      near: cards(f.lobes, 620, f.size * 0.82, f.leaf, 11 + q), mid: cards(f.lobes, 190, f.size * 1.5, f.leaf, 21 + q), far: mergeGeometries(f.lobes.map(l => blob(l)))!,
     }
   })
 }
+/** 近景（葉の板）・中景（大きめの板）・遠景（球）と、幹や枝 */
+export interface Plant { near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; wood: THREE.BufferGeometry }
+const merged = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map(g => { const t = g.index ? g.toNonIndexed() : g; t.deleteAttribute('uv'); return t }))!
+
+/** 庭木の低木（高さ 1.3 m・半径 1.1 m ほど、根元が原点）。いくつかの小さなかたまりが寄り合い、根元から細い枝が見える */
+export function shrubModel(kind: 'small' | 'flower', seed = 0): Plant {
+  const r = rng(600 + seed)
+  const lobes = ([[0, 0.66, 0, 0.74, 0.52], [0.52, 0.5, 0.3, 0.52, 0.42], [-0.5, 0.54, -0.18, 0.56, 0.44], [0.1, 1.0, -0.3, 0.48, 0.36], [-0.22, 0.44, 0.55, 0.46, 0.38]] as Lobe[])
+    .map(([x, y, z, w, h]): Lobe => [x + (r() - 0.5) * 0.15, y + (r() - 0.5) * 0.12, z + (r() - 0.5) * 0.15, w * (0.9 + r() * 0.2), h * (0.9 + r() * 0.2)])
+  const wood: THREE.BufferGeometry[] = []
+  for (const [x, y, z] of lobes) for (let k = 0; k < 2; k++) {
+    const a = r() * 6.28
+    wood.push(limb([[Math.cos(a) * 0.08, -0.15, Math.sin(a) * 0.08], [x * 0.35 + Math.cos(a) * 0.1, y * 0.4, z * 0.35 + Math.sin(a) * 0.1], [x * 0.85, y * 0.95, z * 0.85]], 0.03, 0.01, 4, 4))
+  }
+  return { near: cards(lobes, 230, 0.62, kind, 31 + seed), mid: cards(lobes, 70, 1.0, kind, 41 + seed), far: mergeGeometries(lobes.slice(0, 3).map(l => blob(l, 1)))!, wood: merged(wood) }
+}
+
+/** フクギ（高さ 6 m ほど）: まっすぐな幹に、厚くつやのある葉が卵形の縦長の樹冠をつくる。屋敷を囲む防風林の木 */
+export function fukugiModel(): Plant {
+  const r = rng(650)
+  const lobes: Lobe[] = [[0, 1.75, 0, 1.1, 0.8], [0.15, 2.85, 0.1, 1.3, 0.95], [-0.1, 4.0, -0.05, 1.2, 0.95], [0.05, 5.05, 0.1, 0.9, 0.75], [0.0, 5.85, -0.05, 0.5, 0.45], [0.7, 2.4, -0.45, 0.75, 0.65], [-0.7, 3.4, 0.5, 0.75, 0.7], [0.45, 4.3, 0.55, 0.65, 0.6]]
+  const wood: THREE.BufferGeometry[] = [limb([[0, -0.3, 0], [0.06, 2.2, 0.03], [0, 5.6, 0.02]], 0.17, 0.04, 8, 7)]
+  for (let k = 0; k < 14; k++) {
+    const y = 1.1 + k * 0.33, a = k * 2.4 + r() * 0.5, L = 0.65 + r() * 0.5 - k * 0.025
+    wood.push(limb([[0, y, 0], [Math.cos(a) * L * 0.5, y + 0.15, Math.sin(a) * L * 0.5], [Math.cos(a) * L, y + 0.45, Math.sin(a) * L]], 0.05 - k * 0.002, 0.012, 4, 4))
+  }
+  return { near: cards(lobes, 760, 0.95, 'broad', 51), mid: cards(lobes, 230, 1.6, 'broad', 52), far: mergeGeometries(lobes.slice(0, 5).map(l => blob(l, 1)))!, wood: merged(wood) }
+}
+
 /** 低木（半径 1 のかたまり）。生け垣に並べて使う */
 export const bushGeometry = (kind: 'small' | 'flower') => cards([[0, 0, 0, 0.95, 0.95]], 64, 0.95, kind, 5)
 /** 松の枝葉のかたまり（半径 1、平たく使う） */
@@ -180,3 +210,21 @@ export function palmCrown(fine: boolean) {
   return mergeGeometries(l)!
 }
 export const coconuts = () => mergeGeometries([0, 1, 2, 3, 4, 5, 6].map(k => new THREE.IcosahedronGeometry(0.13, 2).scale(1, 1.2, 1).translate(Math.cos(k * 0.9) * 0.24, -0.16 - (k % 3) * 0.08, Math.sin(k * 0.9) * 0.24)))!
+
+/** 茂みの塊（半径 1 前後の凸凹の球を寄せる）。lobes = 1 は遠景用 */
+export function blobBushGeometry(lobes: number, detail: number) {
+  const r = rng(77), parts: THREE.BufferGeometry[] = []
+  for (let k = 0; k < lobes; k++) {
+    const a = k * 1.3, q = k ? 0.75 : 0, s = k ? 0.6 + r() * 0.3 : 1
+    const g = new THREE.IcosahedronGeometry(lobes > 1 ? s : 1.15, detail)
+    const p = g.attributes.position!
+    for (let i = 0; i < p.count; i++) {
+      const v = new THREE.Vector3().fromBufferAttribute(p, i), n = 1 + (vnoise(v.x * 3 + k * 7, v.z * 3 + v.y * 2) - 0.5) * 0.35
+      p.setXYZ(i, v.x * n, v.y * n * 0.8, v.z * n)
+    }
+    parts.push(g.translate(Math.cos(a) * q, (k ? 0.15 : 0.35) + r() * (lobes > 1 ? 0.2 : 0), Math.sin(a) * q))
+  }
+  const m = mergeGeometries(parts.map(g => g.toNonIndexed()))
+  m.computeVertexNormals()
+  return m
+}

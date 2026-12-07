@@ -16,6 +16,7 @@ import { AIRPORT_VIEW, makeAirport } from './airport'
 import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
 import { makeKabira } from './kabira'
+import { makeTaketomi, makeTkHouses } from './taketomi'
 import { CABIN, STEP, Tenders, stepY, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
@@ -23,7 +24,7 @@ import { Fleet } from './ships/fleet'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
-import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makeTerrain, makeWater, updateGrass } from './terrain'
+import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makeTaketomiTexture, makeTerrain, makeWater, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight } from './world'
 import { Stations } from './station'
 
@@ -52,7 +53,14 @@ export const VIEWS: View[] = [
   { name: '公設市場', sub: '市場アーケード', x: -77.2, z: 238.6, yaw: 2.84, pitch: 0.12, fov: 76, preset: 'noon', extra: true },
   { name: '旧市役所', sub: '移転前の庁舎', x: 135.2, z: 289.4, yaw: HALL.ry + 0.1, pitch: 0.13, fov: 64, preset: 'noon', extra: true },
   { name: '石垣空港', sub: '駐機場と滑走路', x: AIRPORT_VIEW.x, z: AIRPORT_VIEW.z, yaw: AIRPORT_VIEW.yaw, pitch: 0.06, fov: 60, preset: 'golden' },
+  { name: '竹富島', sub: '赤瓦と石垣の集落', x: 7262, z: -757, yaw: -1.92, pitch: 0.02, fov: 62, preset: 'golden', extra: true },
+  { name: '西桟橋', sub: '竹富島の夕日', x: 7880, z: -659, yaw: -Math.PI / 2, pitch: 0.04, fov: 58, preset: 'sunset', extra: true },
+  { name: 'なごみの塔', sub: '見晴らし台から赤瓦の集落を望む', x: 7250.4, z: -746.6, yaw: 2.4, pitch: -0.12, fov: 60, preset: 'golden', extra: true },
+  { name: '星のや竹富島', sub: '石垣に囲まれた客室とプール', x: 6152, z: -1748, yaw: 1.06, pitch: -0.02, fov: 62, preset: 'dusk', extra: true },
+  { name: 'アイヤル浜', sub: '竹富島の東の端', x: 5760, z: -1935, yaw: Math.PI / 2, pitch: 0.0, fov: 60, preset: 'golden', extra: true },
 ]
+/** 竹富島の中心（地形を細かくし、木を植える） */
+const TAKETOMI = { x: 7100, z: -950 }
 
 /** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
 const SanitizeShader = {
@@ -195,15 +203,16 @@ export class Engine {
     U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
     U.uCoast.value = makeCoastTexture(yards)
     U.uCoastK.value = makeKabiraTexture()
+    U.uTake.value = makeTaketomiTexture()
     const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra)
-    const terrain = makeTerrain(spots)
+    const terrain = makeTerrain([...spots, TAKETOMI])
     const v2 = VIEWS[1]!
     const grass = (this.grass = makeGrass(v2.x, v2.z - 6))
     this.water = makeWater()
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
-    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }]))
+    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTaketomi(), makeTkHouses(list), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }, { ...TAKETOMI, r: 1500, n: 6000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)

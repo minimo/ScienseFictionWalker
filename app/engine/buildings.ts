@@ -5,8 +5,9 @@ import { POLYS, RECTS } from './buildings-data'
 import { onTerminal } from './airport'
 import { nearestRoad } from './roads'
 import { townMaterial, type House } from './town'
+import { tkHouseMaterial, tkRoof } from './taketomi'
 import { M4, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
-import { SDF, VILLAGES, addCollider, bytes, height, rng } from './world'
+import { SDF, VILLAGES, addCollider, bytes, height, inHoshinoya, inTkVillage, rng, taketomiW } from './world'
 
 export type P2 = [number, number]
 /** 窓のある壁 1 枚（または箱 1 つ）。s は facadeMaterial の aSeed */
@@ -49,12 +50,15 @@ export function makeBuildings(glow: GlowField) {
     const i = Math.round((x - SDF.x0) / SDF.s), j = Math.round((z - SDF.z0) / SDF.s)
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) yards[(j + b) * SDF.w + i + a]! += a || b ? 0.12 : 0.35
   }
-  interface Chunk { box: Part[]; wall: Part[]; roof: THREE.BufferGeometry[]; hip: THREE.Matrix4[]; green: THREE.Matrix4[] }
+  interface Chunk { box: Part[]; wall: Part[]; roof: THREE.BufferGeometry[]; hip: THREE.Matrix4[]; green: THREE.Matrix4[]; tk: THREE.Matrix4[] }
   const chunks = new Map<string, Chunk>()
+  /** 星のや竹富島の敷地の建物は捨てる（乱数は同じだけ使って、ほかの建物の見た目を変えない） */
+  const trash: Chunk = { box: [], wall: [], roof: [], hip: [], green: [], tk: [] }
   const at = (x: number, z: number) => {
+    if (inHoshinoya(x, z)) return trash
     const k = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`
     let c = chunks.get(k)
-    if (!c) chunks.set(k, (c = { box: [], wall: [], roof: [], hip: [], green: [] }))
+    if (!c) chunks.set(k, (c = { box: [], wall: [], roof: [], hip: [], green: [], tk: [] }))
     return c
   }
   /** 中層は窓の大きい外壁も混ぜる。shop は 1 階を店にする */
@@ -64,6 +68,8 @@ export function makeBuildings(glow: GlowField) {
   const shopRoad = (x: number, z: number, reach: number) => (Math.hypot(x - CORE.x, z - CORE.z) < 750 ? nearestRoad(x, z, reach, 3) : null)
   /** 斜面では低い側の地面から立ち上げる */
   const ground = (g: P2[]) => { const l = g.map(p => height(...p)); return { lo: Math.min(...l) - 0.3, hi: Math.max(...l) } }
+  /** 竹富島の集落（保存地区）は平屋だけ、ほかも 2 階まで（島じゅうの乱数列をずらさないよう、乱数を使う判断は元の高さ h0 で行い、高さの揺らぎは位置で決める） */
+  const tkHeight = (x: number, z: number, h: number, vil: boolean) => vil ? Math.min(h, 3.2 + 0.4 * (((Math.imul(x | 0, 73856093) ^ Math.imul(z | 0, 19349663)) >>> 0) % 997) / 997) : taketomiW(x, z) > 0.5 ? Math.min(h, 7) : h
   /** 赤瓦の割合（竹富島はほぼ全戸、集落は 3 割強、ほかは 2 割弱。実データがないので見立て） */
   const tiled = (x: number, z: number) => {
     const v = VILLAGES.find(v => Math.hypot(v.x - x, v.z - z) < 900)
@@ -72,19 +78,21 @@ export function makeBuildings(glow: GlowField) {
 
   const R = new Int16Array(bytes(RECTS).buffer)
   for (let i = 0; i < R.length; i += 6) {
-    const x = R[i]!, z = R[i + 1]!, w = R[i + 2]! / 10, d = R[i + 3]! / 10, ry = R[i + 4]! / 10000, kind = R[i + 5]! & 1, h = (R[i + 5]! >> 1) / 10
+    const x = R[i]!, z = R[i + 1]!, w = R[i + 2]! / 10, d = R[i + 3]! / 10, ry = R[i + 4]! / 10000, kind = R[i + 5]! & 1
+    const vil = inTkVillage(x, z) > 0.5, h0 = (R[i + 5]! >> 1) / 10, h = tkHeight(x, z, h0, vil)
     if (onTerminal(x, z)) continue
-    const c = Math.cos(ry), s = Math.sin(ry), o = at(x, z)
+    const c = Math.cos(ry), s = Math.sin(ry), o = at(x, z), keep = o !== trash
     const road = kind || h < 3.5 ? null : shopRoad(x, z, Math.max(w, d) / 2 + 7)
     // アーケード沿いも 1 階は店（看板と庇はアーケード側で作る）
     const mall = !kind && h >= 3.5 && Math.hypot(x + 95, z - 245) < 85 && !!nearestRoad(x, z, Math.max(w, d) / 2 + 5, 6)
     const { lo, hi } = ground(([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]): P2 => [x + (a * w * c + b * d * s) / 2, z + (-a * w * s + b * d * c) / 2]))
-    addCollider(x, z, w, d, ry)
-    if (!kind) yard(x, z)
+    if (keep) addCollider(x, z, w, d, ry)
+    if (!kind && keep) yard(x, z)
     const m = M4(x, lo, z, w, hi - lo + h, d, ry)
     if (kind) { o.green.push(m); continue }
-    const b: House = { x, z, w, d, ry, lo, hi, h, s: seed(h, !!road || mall), hip: false }
-    o.box.push({ m, s: b.s }); houses.push(b)
+    const b: House = { x, z, w, d, ry, lo, hi, h, s: seed(h0, !!road || mall), hip: false }
+    if (vil) o.tk.push(m); else o.box.push({ m, s: b.s }) // 竹富の集落は板張りの家
+    if (keep) houses.push(b)
     if (road) {
       // 道に面した側に庇と看板
       const lx = road.dx * c - road.dz * s, lz = road.dx * s + road.dz * c, side = Math.abs(lx) / w > Math.abs(lz) / d
@@ -95,30 +103,32 @@ export function makeBuildings(glow: GlowField) {
       if (wid > 8 && h > 6 && r() < 0.45) signs.push({ m: on((r() - 0.5) * (wid - 7.5), 0.15, 4.6, 6.4, 1.6, 1), k: Math.floor(r() * 8) })
       if (h > 8 && r() < 0.5) signs.push({ m: on((r() < 0.5 ? -1 : 1) * (wid / 2 - 0.4), 0.8, 6, 1.1, 4, 1, Math.PI / 2), k: 8 + Math.floor(r() * 8) })
     }
-    if (h < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) { b.hip = true; o.hip.push(M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry)) }
-    if (r() < 0.13) glow.add(x, hi + h, z, 0xffb060, 4, 0.8)
+    if ((h0 < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) || (vil && Math.min(w, d) > 2.8 && Math.max(w, d) < 22)) { b.hip = true; o.hip.push(vil ? tkRoof(x, z, w, d, ry, hi + h).m : M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry)) } // 竹富は軒が深く（表はアマハジ）、屋根も高い
+    if (r() < 0.13 && keep) glow.add(x, hi + h, z, 0xffb060, 4, 0.8)
   }
   const Q = new Int16Array(bytes(POLYS).buffer)
   for (let i = 0; i < Q.length;) {
-    const n = Q[i]!, h = (Q[i + 1]! >> 1) / 10, x = Q[i + 2]!, z = Q[i + 3]!, o = at(x, z)
+    const n = Q[i]!, x = Q[i + 2]!, z = Q[i + 3]!, h0 = (Q[i + 1]! >> 1) / 10, h = tkHeight(x, z, h0, inTkVillage(x, z) > 0.5), o = at(x, z)
     const p = Array.from({ length: n }, (_, k): P2 => [x + Q[i + 4 + k * 2]! / 10, z + Q[i + 5 + k * 2]! / 10])
     i += 4 + n * 2
     if (onTerminal(p.reduce((a, q) => a + q[0], 0) / n, p.reduce((a, q) => a + q[1], 0) / n)) continue
+    if (o === trash) { seed(h0, h0 > 3.5 && !!shopRoad(x, z, 22)); continue }
     yard(x, z)
     const { lo, hi } = ground(p)
-    const sd = seed(h, h > 3.5 && !!shopRoad(x, z, 22))
+    const sd = seed(h0, h0 > 3.5 && !!shopRoad(x, z, 22))
     walls(p, lo, hi - lo + h, sd, o.wall)
     houses.push({ x, z, w: 0, d: 0, ry: 0, lo, hi, h, s: sd, hip: false, ring: p })
     o.roof.push(lid(p, hi + h))
   }
 
-  const fm = townMaterial(), tile = tileMaterial(), roof = simpleMat(ROOF, 0.95), vinyl = simpleMat(0xaab6b4, 0.5)
+  const fm = townMaterial(), tile = tileMaterial(), roof = simpleMat(ROOF, 0.95), vinyl = simpleMat(0xaab6b4, 0.5), tkm = tkHouseMaterial()
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), wall = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), hip = hipGeometry()
   for (const c of chunks.values()) {
     if (c.box.length) g.add(parts(box, fm, c.box))
     if (c.wall.length) g.add(parts(wall, fm, c.wall))
     if (c.hip.length) g.add(instanced(hip, tile, c.hip, true))
     if (c.green.length) g.add(instanced(box, vinyl, c.green, true))
+    if (c.tk.length) g.add(instanced(box, tkm, c.tk, true))
     if (c.roof.length) { const m = new THREE.Mesh(mergeGeometries(c.roof), roof); m.receiveShadow = true; g.add(m) }
   }
   g.add(makeSigns(signs, glow), instanced(new THREE.BoxGeometry(1, 1, 1), simpleMat(0x4a2a20, 0.9), awn, true))

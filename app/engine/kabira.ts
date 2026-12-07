@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch } from './atmosphere'
 import { M4 } from './city'
 import { cullers } from './lod'
+import { blobBushGeometry } from './plants'
 import { roadGap } from './roads'
 import { KSDF, addCollider, blocked, coast, height, kabiraW, kbeachData, rng, vnoise } from './world'
 
@@ -14,24 +15,6 @@ const BEACH = { x0: 1313, x1: 1418, z0: 13637, z1: 13887 }
 const onBeach = (x: number, z: number) => {
   const i = Math.round((x - KSDF.x0) / KSDF.s), j = Math.round((z - KSDF.z0) / KSDF.s)
   return i >= 0 && j >= 0 && i < KSDF.w && j < KSDF.h && kbeachData[j * KSDF.w + i]! > 0
-}
-
-/** 茂みの塊（半径 1 前後の凸凹の球を寄せる）。lobes = 1 は遠景用 */
-function bushGeometry(lobes: number, detail: number) {
-  const r = rng(77), parts: THREE.BufferGeometry[] = []
-  for (let k = 0; k < lobes; k++) {
-    const a = k * 1.3, q = k ? 0.75 : 0, s = k ? 0.6 + r() * 0.3 : 1
-    const g = new THREE.IcosahedronGeometry(lobes > 1 ? s : 1.15, detail)
-    const p = g.attributes.position!
-    for (let i = 0; i < p.count; i++) {
-      const v = new THREE.Vector3().fromBufferAttribute(p, i), n = 1 + (vnoise(v.x * 3 + k * 7, v.z * 3 + v.y * 2) - 0.5) * 0.35
-      p.setXYZ(i, v.x * n, v.y * n * 0.8, v.z * n)
-    }
-    parts.push(g.translate(Math.cos(a) * q, (k ? 0.15 : 0.35) + r() * (lobes > 1 ? 0.2 : 0), Math.sin(a) * q))
-  }
-  const m = mergeGeometries(parts.map(g => g.toNonIndexed()))
-  m.computeVertexNormals()
-  return m
 }
 
 /** 小島と湾岸の茂み: 川平湾の小島や岸は水際まで木に覆われている */
@@ -58,7 +41,7 @@ function makeBushes() {
   })
   // 近くは凸凹の塊（影あり）、220 m より先は一つの球
   const g = new THREE.Group()
-  for (const [geo, r0, r1, shadow] of [[bushGeometry(5, 1), 0, 220, true], [bushGeometry(1, 1), 220, 3200, false]] as const) {
+  for (const [geo, r0, r1, shadow] of [[blobBushGeometry(5, 1), 0, 220, true], [blobBushGeometry(1, 1), 220, 3200, false]] as const) {
     const o = new THREE.InstancedMesh(geo, mat, ms.length)
     ms.forEach((m, i) => o.setMatrixAt(i, m))
     o.castShadow = shadow; o.receiveShadow = true

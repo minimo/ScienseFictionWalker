@@ -8,6 +8,7 @@ import { rng } from '../world'
 import { MeshBVH } from 'three-mesh-bvh'
 import type { Cut, Ship } from './kit'
 import { TAGS, Ticker, mountRoom, shellOf } from './lounge'
+import { Grove, groveMats } from './trees'
 
 /**
  * LN-003 のグランドギャラリー: 弓なりの背の下を船首から船尾へ通る長い筒の空間。
@@ -41,7 +42,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   const stone = s.roomMat(0xa59d92, 0.75, 0, '{ vec2 q=vOP.xz*uS; vec2 f=abs(fract(q/vec2(1.6,.8))-.5); diffuseColor.rgb*=(.86+.18*vn(q*2.))*(1.-.22*smoothstep(.46,.5,max(f.x,f.y))); }')
   const inlay = s.roomMat(0x6f655b, 0.6, 0, '{ vec2 q=vOP.xz*uS; diffuseColor.rgb*=.85+.2*vn(q*3.); }')
   const steel = s.roomMat(0xb8bcc2, 0.3, 0.8), dark = s.roomMat(0x2b2e33, 0.45, 0.6), wood = s.roomMat(0x94704f, 0.6), white = s.roomMat(0xe6e2da, 0.5)
-  const bark = s.roomMat(0x5a4636, 0.9), leaf = s.roomMat(0x4a7440, 0.85), leaf2 = s.roomMat(0x62904a, 0.85), soil = s.roomMat(0x3b3029, 0.95)
+  const soil = s.roomMat(0x3b3029, 0.95), grove = new Grove(rnd)
   const warm = glowMat(0xffd6a0, 3.5), amber = glowMat(0xffb070, 3), blue = glowMat(0x9db8ff, 2.4)
   const glass = patch(new THREE.MeshStandardMaterial({ color: 0xb4c8d6, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }), { key: 'dome-glass' })
   const cyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 16), ball = new THREE.SphereGeometry(0.5, 14, 10)
@@ -162,9 +163,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   // ---- テラスの設え: 植え込みの木、街灯、外を向いた長椅子 ----
   const tree = (x: number, y: number, z: number) => {
     B(stone, x, y + 0.3, z, 3.2, 0.6, 3.2); B(soil, x, y + 0.61, z, 2.9, 0.02, 2.9)
-    const h = 3.5 + rnd() * 2.5
-    B(bark, x, y + 0.6 + h / 2, z, 0.42, h, 0.42, 0, cyl)
-    for (let j = 0; j < 4; j++) B(j % 2 ? leaf : leaf2, x + (rnd() - 0.5) * 2, y + 0.6 + h + rnd() * 1.4, z + (rnd() - 0.5) * 2, 2.4 + rnd() * 1.4, 2.0 + rnd() * 1.1, 2.4 + rnd() * 1.4, 0, ball)
+    grove.tree(x, y + 0.6, z, 6.5 + rnd() * 2.5)
   }
   const lamp = (x: number, y: number, z: number) => { B(dark, x, y + 1.8, z, 0.12, 3.6, 0.12, 0, cyl); B(warm, x, y + 3.65, z, 0.32, 0.18, 0.32, 0, ball) }
   const bench = (x: number, y: number, z: number, sz: number) => {
@@ -221,7 +220,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
     B(stone, F + 0.25, y - 0.3, 0, 1.5, 0.6, 2 * HW) // 壁の足もとの床
     for (const sz of [-1, 1]) {
       B(stone, F - 1.4, y + 0.35, sz * 8, 1.6, 0.7, 3)
-      for (let i = 0; i < 4; i++) B(i % 2 ? leaf : leaf2, F - 1.4 + (rnd() - 0.5) * 0.9, y + 1.0 + rnd() * 0.5, sz * 8 + (rnd() - 0.5) * 2, 1.0, 0.9, 1.0, 0, ball)
+      for (const dz of [-0.8, 0.8]) grove.bush(F - 1.4, y + 0.7, sz * 8 + dz, 0.8)
       lamp(F - 5, y, sz * 11)
     }
     parts.push(new THREE.Mesh(new THREE.PlaneGeometry(9, 1.3).rotateY(-Math.PI / 2).translate(F - 0.03, y + 6.6, 0),
@@ -370,6 +369,7 @@ export function addGallery(s: Ship, room: typeof GALLERY) {
   // 船体の中なので日は差さない。筒を覆う箱の殻で影だけ落とす
   parts.push(shellOf(new THREE.BoxGeometry(372, 96, 66).translate(0, -5, 0)), shellOf(new THREE.BoxGeometry(220, 76, 2 * HZ + 12).translate((HX0 - 6 - END - HW) / 2, 4, 0)))
   const c0r = new THREE.Vector3(...room.c)
+  parts.push(...grove.build(groveMats(s)))
   mountRoom(s, parts, {
     c: room.c, spawn: new THREE.Vector3(-4, 0.05, 0), ticker, name: 'グランドギャラリー',
     tick: (p, inside, dt) => {

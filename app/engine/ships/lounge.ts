@@ -5,6 +5,7 @@ import { Kit, textTexture } from '../landmarks'
 import { Crowd } from '../people'
 import { rng } from '../world'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './kit'
+import { Grove, groveMats } from './trees'
 
 /**
  * 展望ドーム: 船体の中の大きな球の空間と、その中に浮かぶ島。
@@ -26,7 +27,7 @@ export function addDome(s: Ship, dome: typeof DOME) {
   const stone = s.roomMat(0x9a938a, 0.8, 0, '{ vec2 q=vOP.xz*uS; vec2 f=abs(fract(q/vec2(1.2,.6))-.5); diffuseColor.rgb*=(.85+.2*vn(q*2.))*(1.-.25*smoothstep(.45,.5,max(f.x,f.y))); }')
   const rock = s.roomMat(0x5d5045, 0.95, 0, '{ vec3 q=vOP*uS; diffuseColor.rgb*=.6+.5*vn(q.xz*.15+q.y*.3)+.2*vn(q.xy*.8); }')
   const steel = s.roomMat(0xb8bcc2, 0.3, 0.8), dark = s.roomMat(0x2d3036, 0.5, 0.5), wood = s.roomMat(0x9a7350, 0.6), white = s.roomMat(0xe4e1da, 0.5)
-  const bark = s.roomMat(0x5a4636, 0.9), leaf = s.roomMat(0x46703c, 0.85), leaf2 = s.roomMat(0x5f8a43, 0.85)
+  const grove = new Grove(rnd)
   const warm = glowMat(0xffd6a0, 3.5), amber = glowMat(0xffb070, 3), cyan = glowMat(0x8fd0ff, 2.2)
   const glass = patch(new THREE.MeshStandardMaterial({ color: 0xb4c8d6, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }), { key: 'dome-glass' })
   const cyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 16), ball = new THREE.SphereGeometry(0.5, 14, 10)
@@ -140,7 +141,7 @@ export function addDome(s: Ship, dome: typeof DOME) {
   B(warm, F + 1.6, T + DH + 0.45, 0, 2.4, 0.02, DW + 2, 0) // ひさしの下面から 2cm 離す
   for (const sg of [-1, 1]) {
     B(stone, F + 1.2, T + 0.35, sg * 7, 1.4, 0.7, 2.2, 0)
-    for (let i = 0; i < 4; i++) B(i % 2 ? leaf : leaf2, F + 1.2 + (rnd() - 0.5) * 0.8, T + 1.0 + rnd() * 0.5, sg * 7 + (rnd() - 0.5) * 1.4, 1.0, 0.9, 1.0, 0, ball)
+    for (const dz of [-0.5, 0.5]) grove.bush(F + 1.2, T + 0.7, sg * 7 + dz, 0.75)
     B(dark, GX + 5, T + 1.8, sg * 9, 0.12, 3.6, 0.12, 0, cyl); B(warm, GX + 5, T + 3.65, sg * 9, 0.32, 0.18, 0.32, 0, ball)
   }
   parts.push(new THREE.Mesh(new THREE.PlaneGeometry(7, 1.2).rotateY(Math.PI / 2).translate(F + 0.03, T + 5.4, 0),
@@ -156,8 +157,7 @@ export function addDome(s: Ship, dome: typeof DOME) {
     if (path < 4.5 || Math.hypot(x - cx, z - cz) < 10 || (x < -6 && Math.abs(z) < 5)) continue
     n++
     const h = 3.5 + rnd() * 2.5
-    B(bark, x, T + h / 2, z, 0.45, h, 0.45, 0, cyl)
-    for (let j = 0; j < 4; j++) B(j % 2 ? leaf : leaf2, x + (rnd() - 0.5) * 2, T + h + rnd() * 1.6, z + (rnd() - 0.5) * 2, 2.6 + rnd() * 1.6, 2.2 + rnd() * 1.2, 2.6 + rnd() * 1.6, 0, ball)
+    grove.tree(x, T, z, h + 3)
   }
   B(white, cx, T + 3.7, cz, 9, 0.35, 11, cry)
   B(warm, cx, T + 3.5, cz, 6, 0.04, 8, cry)
@@ -194,6 +194,7 @@ export function addDome(s: Ship, dome: typeof DOME) {
 
   // 船体の中なので日は差さない。球の殻で影だけ落とす（描かず、当たり判定にも入れない）
   parts.push(shellOf(new THREE.SphereGeometry(R, 48, 24)))
+  parts.push(...grove.build(groveMats(s)))
   mountRoom(s, parts, { c: dome.c, spawn: new THREE.Vector3(5, T + 0.05, 0), has: q => q.length() < R, ticker, name: '展望ドーム' })
 }
 

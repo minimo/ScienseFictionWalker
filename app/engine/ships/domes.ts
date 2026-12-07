@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { MeshBVH } from 'three-mesh-bvh'
+import { Grove, groveMats } from './trees'
 import { patch } from '../atmosphere'
 import { M4, glowMat } from '../city'
 import { Kit, textTexture } from '../landmarks'
@@ -73,6 +74,8 @@ interface Tools {
   dark: THREE.Material
   leaf: THREE.Material[]
   bark: THREE.Material
+  /** 木と低木（枝ぶりと葉の房の板で作る。最後にまとめて部屋に入れる） */
+  grove: Grove
 }
 /** ドームの作り: name は場所の名前、gz は通路がドームに入る z、has は中か、box は範囲（m） */
 interface Dome { name: string; en: string; gz: number; spawn: THREE.Vector3; ticker: Ticker; has: (q: THREE.Vector3) => boolean; box: THREE.Box3; shell: THREE.BufferGeometry }
@@ -88,11 +91,9 @@ function strip(bottom: THREE.Vector3[], top: THREE.Vector3[]) {
   g.computeVertexNormals()
   return g
 }
-/** 木（幹と葉の玉） */
+/** 木（h は幹の高さの目安。樹冠を含めた高さは h + 3m） */
 function tree(t: Tools, x: number, y: number, z: number, h: number) {
-  const { B, rnd, cyl, ball, bark, leaf } = t
-  B(bark, x, y + h / 2, z, 0.5, h, 0.5, 0, cyl)
-  for (let j = 0; j < 5; j++) B(leaf[j % leaf.length]!, x + (rnd() - 0.5) * 2.4, y + h + rnd() * 1.8, z + (rnd() - 0.5) * 2.4, 2.8 + rnd() * 1.8, 2.3 + rnd() * 1.3, 2.8 + rnd() * 1.8, 0, ball)
+  t.grove.tree(x, y, z, h + 3)
 }
 
 export function addDomeShip(s: Ship, d: DomeShip) {
@@ -119,7 +120,9 @@ export function addDomeShip(s: Ship, d: DomeShip) {
     cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 16), ball: new THREE.SphereGeometry(0.5, 14, 10),
     warm: glowMat(0xffd6a0, 3.5), amber: glowMat(0xffb070, 3), steel: s.roomMat(0xb8bcc2, 0.3, 0.8), dark: s.roomMat(0x2b2e33, 0.45, 0.6),
     leaf: [s.roomMat(0x46703c, 0.85), s.roomMat(0x5f8a43, 0.85)], bark: s.roomMat(0x5a4636, 0.9),
+    grove: new Grove(rnd),
   }
+  const gm = groveMats(s)
   const { stand, warm, amber, steel, dark } = t
   /** 自動扉まわりと通路の足もとの灯り（眩しくないよう控えめに） */
   const soft = glowMat(0xffd6a0, 1.3)
@@ -149,7 +152,7 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   }
   for (const z of [-28, 20, 60]) {
     R(wall, BX - 4, 0, z - 3, BX - 0.01, 0.8, z + 3)
-    for (let i = 0; i < 5; i++) B(t.leaf[i % 2]!, BX - 2 + (rnd() - 0.5) * 2, 1.2 + rnd() * 0.4, z + (rnd() - 0.5) * 4, 1.6, 1.2, 1.6, 0, t.ball)
+    for (const dz of [-1.6, 0, 1.6]) t.grove.bush(BX - 2 + (rnd() - 0.5) * 0.6, 0.8, z + dz, 1.0 + rnd() * 0.3)
   }
   // 扉: 2 枚が少し奥へ引いてから船首・船尾へ滑って開く（開き具合は連絡艇が近づくと Tenders が決める）
   const doorM = s.roomMat(0xd2ccc6, 0.45, 0.3, '{ vec2 q=vOP.xy*uS; diffuseColor.rgb*=.85+.15*step(.5,fract(q.y/3.)); }')
@@ -213,6 +216,9 @@ export function addDomeShip(s: Ship, d: DomeShip) {
   R(soft, CW - 4.4, 4.76, BZ0 + 0.36, CW + 4.4, 4.92, BZ0 + 0.4)
   // ここまでが乗船口。ドームと通路の中で乗船口側の扉が閉じている間は描かない（全方位の眺めを遮らないように。当たり判定は残る）
   parts.push(...k.build(), ...new Crowd('stand', stand.splice(0), { env: 0.6, still: true }).group.children)
+  // 乗船口の植え込みはここで入れる（乗船口と一緒に出し入れする）。ドームの木は新しく束ねる
+  parts.push(...t.grove.build(gm))
+  t.grove = new Grove(rnd)
   const bay = parts.slice()
   for (const o of bay) o.userData.managed = true
   k = new Kit()
@@ -270,6 +276,7 @@ export function addDomeShip(s: Ship, d: DomeShip) {
     for (const o of bay) o.visible = !hide
     s.hangar!.hidden = hide
   }
+  parts.push(...t.grove.build(gm))
   mountRoom(s, parts, { c: d.c, ry: d.flip ? Math.PI : 0, spawn: dome.spawn, look: dome.spawn.clone().add(new THREE.Vector3(0, 0, -100)), ticker: dome.ticker, name: dome.name, has: inLounge, tick })
 
   // 部屋が外殻や機械部をまたぐ船では、その範囲を抜く（外板は口の切り欠きで抜く）。'core' は部屋全体を囲む箱で機械部だけ

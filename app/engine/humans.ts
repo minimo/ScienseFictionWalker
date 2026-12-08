@@ -123,6 +123,23 @@ function reach(up: THREE.Object3D, lo: THREE.Object3D, hand: THREE.Object3D, T: 
   turn(lo, W.sub(E), X.subVectors(T, E))
 }
 
+/**
+ * 骨の行列を、世界の座標ではなくその人物のメッシュから見た座標で GPU に渡す。
+ * three.js は骨の世界の行列を 32 ビットで送るので、原点から遠く（周回中の船は数百 km 先）では精度が数 cm に落ち、人が震えて見える。
+ * 倍精度のうちにメッシュの逆行列を掛けておけば、送る値は小さいまま。シェーダーでは bindMatrixInverse·骨·bindMatrix の形で使われる
+ */
+function localBones(mesh: THREE.SkinnedMesh) {
+  const sk = mesh.skeleton, inv = new THREE.Matrix4(), t = new THREE.Matrix4(), I = new THREE.Matrix4()
+  mesh.bindMode = THREE.DetachedBindMode
+  sk.update = () => {
+    const bm = sk.boneMatrices
+    if (!bm) return
+    inv.copy(mesh.matrixWorld).invert().premultiply(mesh.bindMatrix)
+    for (let i = 0; i < sk.bones.length; i++) t.multiplyMatrices(sk.bones[i]?.matrixWorld ?? I, sk.boneInverses[i]!).premultiply(inv).toArray(bm, i * 16)
+    if (sk.boneTexture) sk.boneTexture.needsUpdate = true
+  }
+}
+
 class Actor {
   root = new THREE.Group()
   mixer: THREE.AnimationMixer
@@ -156,6 +173,7 @@ class Actor {
   constructor(public kind: Kind) {
     const m = cloneSkinned(kind.scene)
     m.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; this.meshes.push(o as THREE.Mesh) } })
+    m.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) localBones(o as THREE.SkinnedMesh) })
     this.bases = this.meshes.map(o => o.material as THREE.Material)
     for (const s of ['L', 'R']) this.arms.push(['UpperArm', 'Forearm', 'Hand'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))
     for (const s of ['L', 'R']) this.legs.push(['Thigh', 'Calf', 'Foot'].map(n => m.getObjectByName(`Bip01_${s}_${n}`)!))

@@ -5,6 +5,7 @@ import { lid, parts, walls, type P2, type Part } from './buildings'
 import { BUS, carMaterial, makeCar } from './cars'
 import { M4, glowMat, hipGeometry, instanced, paveMaterial, simpleMat, tileMaterial } from './city'
 import { townMaterial } from './town'
+import { FERRY, ferryParts } from './ferry'
 import { DOCK, DOCKS, PIER, QUAY, QUAY_RY, STREET_Y, addCollider, height, quaySouth } from './world'
 
 // 主要施設。輪郭は OpenStreetMap、外観は公開写真を見て作ったもので、寸法は見立て。
@@ -158,7 +159,7 @@ export function makeTerminal(glow: GlowField) {
     }
     for (let q = 0; q < 4; q++) { const [x, z] = D.at(0, mid - 14 + q * 9); glow.add(x, Y + 3.2, z, 0xfff0d0, 5, 1) }
     // 高速船（架空の塗色）
-    if (n !== 2) ferry(k, D.M, (n % 2 ? -1 : 1) * (w / 2 + 3.4), mid + 1, [0x1d4f9c, 0xc8372d, 0x1d4f9c, 0x1e8a86, 0xd0742a][n]!)
+    if (n !== 2) ferry(k, D.M, (n % 2 ? -1 : 1) * (w / 2 + FERRY.beam / 2 + 0.6), mid + 1, [0x1d4f9c, 0xc8372d, 0x1d4f9c, 0x1e8a86, 0xd0742a][n]!)
   }
 
   // 岸壁: 実際の形の台
@@ -175,22 +176,10 @@ export function makeTerminal(glow: GlowField) {
   return g
 }
 
-let hullGeo: THREE.BufferGeometry | undefined, cabinGeo: THREE.BufferGeometry | undefined
-/** 高速船（約 26m）。船首は沖（局所 -v）へ向ける */
-function ferry(k: Kit, M: ReturnType<typeof frame>['M'], u: number, v: number, color: number) {
-  // 平面形を上下に積む: x = 幅、y = 船首方向
-  const slab = (w: number, aft: number, fore: number, tip: number, y: number, h: number) => {
-    const s = new THREE.Shape()
-    s.moveTo(-w / 2, aft); s.lineTo(w / 2, aft); s.lineTo(w / 2, fore); s.quadraticCurveTo(w / 2 * 0.9, (fore + tip) / 2 + 1, 0, tip); s.quadraticCurveTo(-w / 2 * 0.9, (fore + tip) / 2 + 1, -w / 2, fore)
-    return new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, y, 0)
-  }
-  hullGeo ??= mergeGeometries([slab(5.4, -13, 5, 12.4, -0.9, 1.7)])
-  cabinGeo ??= mergeGeometries([slab(5.6, -13, 5, 13.2, 0.8, 0.9), slab(4.7, -11, 4, 8.6, 1.7, 1.9), slab(3.6, -4, 2, 4.6, 3.6, 1.6)])
-  const white = (ferryMats.white ??= simpleMat(0xbfc1c1, 0.4)), glass = (ferryMats.glass ??= simpleMat(0x0c1218, 0.12, 0.3))
-  k.put(simpleMat(color, 0.4), M(u, 0, v, 1, 1, 1), hullGeo); k.put(white, M(u, 0, v, 1, 1, 1), cabinGeo)
-  k.put(glass, M(u, 2.75, v + 3.6, 4.78, 0.8, 14)); k.put(glass, M(u, 4.6, v + 0.4, 3.68, 0.7, 4.4)); k.put(white, M(u, 6.4, v + 2, 0.12, 2.6, 0.12)); k.put(white, M(u, 6.2, v + 2, 2, 0.1, 0.1))
+/** 高速船（ferry.ts）。船首は沖（局所 -v）へ向ける */
+export function ferry(k: Kit, M: ReturnType<typeof frame>['M'], u: number, v: number, color: number) {
+  for (const [geo, mat] of ferryParts(color)) k.put(mat, M(u, 0, v, 1, 1, 1), geo)
 }
-const ferryMats: { white?: THREE.Material; glass?: THREE.Material } = {}
 
 // ---- バスターミナル ----
 /** 乗り場の輪郭（OpenStreetMap の bus_station） */

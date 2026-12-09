@@ -252,20 +252,24 @@ const stepMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xfffff
   color: `diffuseColor.rgb=mix(vec3(.46,.42,.35),vec3(.70,.65,.55),vn(vWP.xz*3.))*(.7+.45*vn(vWP.xz*11.+vWP.y*5.));`,
 })
 
-/** 西桟橋と東港の桟橋・防波堤 */
+/** 潮と日差しで白っぽく褪せたコンクリート。打ち継ぎ目と、水に近いほど濡れて黒ずむ（竹富港の岸壁にも使う） */
+let concrete: THREE.Material | undefined
+export const pierConcrete = () => (concrete ??= patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 }), {
+  key: 'tkpier',
+  color: `{ float n=vn(vWP.xz*1.3)*.6+vn(vWP.xz*7.)*.4, j=fract(vWP.x/4.);
+    vec3 c=mix(vec3(.50,.49,.46),vec3(.72,.70,.66),n)*(1.-.35*(1.-smoothstep(.0,.025,min(j,1.-j))));
+    c*=mix(.45,1.,smoothstep(.2,1.4,vWP.y)); c=mix(c,c*vec3(.75,.85,.7),.4*smoothstep(1.,.3,vWP.y));
+    diffuseColor.rgb=c; }`,
+}))
+
+/** 西桟橋と東港の防波堤 */
 function makePiers() {
-  // 潮と日差しで白っぽく褪せたコンクリート。打ち継ぎ目と、水に近いほど濡れて黒ずむ
-  const con = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 }), {
-    key: 'tkpier',
-    color: `{ float n=vn(vWP.xz*1.3)*.6+vn(vWP.xz*7.)*.4, j=fract(vWP.x/4.);
-      vec3 c=mix(vec3(.50,.49,.46),vec3(.72,.70,.66),n)*(1.-.35*(1.-smoothstep(.0,.025,min(j,1.-j))));
-      c*=mix(.45,1.,smoothstep(.2,1.4,vWP.y)); c=mix(c,c*vec3(.75,.85,.7),.4*smoothstep(1.,.3,vWP.y));
-      diffuseColor.rgb=c; }`,
-  }), parts: THREE.BufferGeometry[] = []
-  // 輪郭のある桟橋・防波堤（東港）: 細長いものは防波堤として高く
+  const con = pierConcrete(), parts: THREE.BufferGeometry[] = []
+  // 輪郭のある防波堤（東港）: 細長いものは防波堤として高く。浮桟橋は tkport.ts で作る
   for (const b of TK_PIERS) {
     const r = tkRing(b), n = r.length / 2, pts: THREE.Vector2[] = []
     for (let i = 0; i < n; i++) pts.push(new THREE.Vector2(r[i * 2]!, -r[i * 2 + 1]!))
+    if (pts.every(p => Math.hypot(p.x - 6439, p.y - 109) < 25)) continue
     const xs = pts.map(p => p.x), zs = pts.map(p => p.y), long = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) > 80
     const top = long ? 3.6 : 2.4
     parts.push(new THREE.ExtrudeGeometry(new THREE.Shape(pts), { depth: top + 6, bevelEnabled: false }).rotateX(-Math.PI / 2).translate(0, -6, 0))

@@ -7,7 +7,7 @@ import { nearestRoad } from './roads'
 import { townMaterial, type House } from './town'
 import { tkHouseMaterial, tkRoof } from './taketomi'
 import { M4, hipGeometry, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
-import { SDF, VILLAGES, addCollider, bytes, height, inHoshinoya, inTkVillage, rng, taketomiW } from './world'
+import { SDF, VILLAGES, addCollider, bytes, height, inHoshinoya, inTkPortSite, inTkVillage, rng, taketomiW } from './world'
 
 export type P2 = [number, number]
 /** 窓のある壁 1 枚（または箱 1 つ）。s は facadeMaterial の aSeed */
@@ -52,10 +52,10 @@ export function makeBuildings(glow: GlowField) {
   }
   interface Chunk { box: Part[]; wall: Part[]; roof: THREE.BufferGeometry[]; hip: THREE.Matrix4[]; green: THREE.Matrix4[]; tk: THREE.Matrix4[] }
   const chunks = new Map<string, Chunk>()
-  /** 星のや竹富島の敷地の建物は捨てる（乱数は同じだけ使って、ほかの建物の見た目を変えない） */
+  /** 星のや竹富島の敷地と竹富港の待合所・ゆがふ館の建物は捨てる（乱数は同じだけ使って、ほかの建物の見た目を変えない） */
   const trash: Chunk = { box: [], wall: [], roof: [], hip: [], green: [], tk: [] }
   const at = (x: number, z: number) => {
-    if (inHoshinoya(x, z)) return trash
+    if (inHoshinoya(x, z) || inTkPortSite(x, z)) return trash
     const k = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`
     let c = chunks.get(k)
     if (!c) chunks.set(k, (c = { box: [], wall: [], roof: [], hip: [], green: [], tk: [] }))

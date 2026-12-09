@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { U, patch, NOISE_GLSL, ATMOS_GLSL, REFL_GLSL } from './atmosphere'
 import { ROAD_GLSL } from './roads'
-import { KSDF, LIGHTHOUSE, TKG, tkBeach, tkDistrict, SDF, SHORE_GLSL, TOWN, coast, height, kbeachData, kisletData, ksdfData, rng, sdfData, shore, smooth } from './world'
+import { KSDF, LIGHTHOUSE, PG, TKG, portDeep, portHarbor, portSdf, tkBeach, tkDistrict, SDF, SHORE_GLSL, TOWN, coast, height, kbeachData, kisletData, ksdfData, rng, sdfData, shore, smooth } from './world'
 
 /** R = 海岸線までの距離（CPU 側の coast() と同じ格子）、G = 宅地の度合い */
 export function makeCoastTexture(houses: Float32Array) {
@@ -28,6 +28,16 @@ export function makeTaketomiTexture() {
   const a = new Uint8Array(tkDistrict.length * 4)
   tkDistrict.forEach((v, i) => { a[i * 4] = v * 255; a[i * 4 + 1] = tkBeach[i]! * 255; a[i * 4 + 3] = 255 })
   const t = new THREE.DataTexture(a, TKG.w, TKG.h, THREE.RGBAFormat)
+  t.minFilter = t.magFilter = THREE.LinearFilter
+  t.needsUpdate = true
+  return t
+}
+
+/** 竹富港の細かい海岸線（r = 距離、g = 岸壁の前の掘り下げた所、b = 防波堤の内側） */
+export function makePortTexture() {
+  const a = new Uint16Array(portSdf.length * 4), h = THREE.DataUtils.toHalfFloat
+  portSdf.forEach((v, i) => { a[i * 4] = h(v); a[i * 4 + 1] = h(portDeep[i]!); a[i * 4 + 2] = h(portHarbor[i]!); a[i * 4 + 3] = h(1) })
+  const t = new THREE.DataTexture(a, PG.w, PG.h, THREE.RGBAFormat, THREE.HalfFloatType)
   t.minFilter = t.magFilter = THREE.LinearFilter
   t.needsUpdate = true
   return t
@@ -192,6 +202,8 @@ export function makeTerrain(focus: { x: number; z: number }[]) {
     if (d > -60 - r && d < 120 + r && x > KSDF.x0 + 100 - r && x < KSDF.x0 + (KSDF.w - 1) * KSDF.s - 100 + r && z > KSDF.z0 + 100 - r && z < KSDF.z0 + (KSDF.h - 1) * KSDF.s - 100 + r) want = U0
     // 竹富島の集落（細かい標高格子の内側）も
     if (d > -20 - r && x > 6790 - r && x < 7650 + r && z > -1610 - r && z < -440 + r) want = U0
+    // 竹富港の岸壁も
+    if (d > -60 - r && x > 6190 - r && x < 6700 + r && z > -480 - r && z < 110 + r) want = U0
     // 南東（星のや竹富島・アイヤル浜）も
     if (d > -30 - r && x > 5620 - r && x < 6400 + r && z > -2240 - r && z < -1460 + r) want = U0
     if (c > want) {
@@ -334,7 +346,10 @@ export function makeWater() {
         float off=texture2D(uNoise,p*.0035).a*26.+texture2D(uNoise,p*.03).b*4.;
         // 川平湾の内側は波が穏やか
         float kw=kabiraW(p), kb=kabiraBay(p);
-        float ph=(d+off)*.115-uTime*.42; float near_=smoothstep(-230.,-60.,d)*smoothstep(-20.,-45.,d)*(1.-kb);
+        // 竹富港の岸壁の前は防波堤の内で深く、寄せる波も波打ち際もない
+        float pw_=portW(p); vec3 pc=pw_>0.?portC(p):vec3(0.); float pq=pw_*pc.g, hb=pw_*pc.b;
+        n*=1.-.45*max(pq,hb); // 防波堤の内は凪いでいる
+        float ph=(d+off)*.115-uTime*.42; float near_=smoothstep(-230.,-60.,d)*smoothstep(-20.,-45.,d)*(1.-kb)*(1.-max(pq,hb));
         float w=sin(ph); float crest=smoothstep(.55,1.,w);
         if(near_>0.) n-=normalize(vec2(coastD(p+vec2(4.,0.))-coastD(p-vec2(4.,0.)),coastD(p+vec2(0.,4.))-coastD(p-vec2(0.,4.)))+1e-4)*cos(ph)*near_*.42;
         vec3 N=normalize(vec3(-n.x*.42,1.,-n.y*.42));
@@ -363,6 +378,8 @@ export function makeWater() {
           kc=mix(kc,kc*vec3(.45,.55,.5),max(patchy,isleN*.5));
           deep=mix(deep,kc,kw*smoothstep(-260.,-120.,d));
         }
+        // 港の中: 掘り下げた所は深い青緑
+        deep=mix(deep,uSea*amb*1.2+amb*vec3(.02,.17,.17)+uSunCol*vec3(.004,.018,.018),pq*.8);
         vec3 col=mix(deep,ref,fr);
         // 太陽のきらめき
         vec3 H=normalize(V+uSunDir); float sp=pow(max(dot(N,H),0.),420.)*22.+pow(max(dot(N,H),0.),60.)*.5;
@@ -372,7 +389,7 @@ export function makeWater() {
         float foam=crest*near_*smoothstep(.42,.72,fn+fn2*.45)*smoothstep(.3,.6,texture2D(uNoise,p*vec2(.004,.001)).a+.12);
         float isleW=kw>0.?kw*smoothstep(30.,6.,kabiraC(p).b):0.;
         float edge=mix(mix(-48.,-13.,kw),-3.,isleW)+3.*sin((p.x+p.y)*.02)*(1.-isleW); float sw=sin(uTime*.42+(p.x+p.y)*.013)*2.6*(1.-.7*kb);
-        foam+=smoothstep(5.,0.,abs(d-(edge+sw-2.)))*smoothstep(.36,.62,fn+fn2*.3)*.9*(1.-.6*kb);
+        foam+=smoothstep(5.,0.,abs(d-(edge+sw-2.)))*smoothstep(.36,.62,fn+fn2*.3)*.9*(1.-.6*kb)*(1.-max(pq,hb));
         foam+=smoothstep(.0,.5,w*.5)*near_*smoothstep(.62,.85,fn+fn2*.3)*.35;
         // 礁縁で砕ける波
         foam+=smoothstep(70.,0.,abs(d-reef+30.*sin(uTime*.2+p.x*.004)))*smoothstep(.5,.78,fn2+fn*.3)*.8;

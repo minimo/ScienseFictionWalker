@@ -17,6 +17,8 @@ import { isDowntown, makeRoadTextures, placeLamps } from './roads'
 import { makeStreetProps, makeTrees } from './city'
 import { makeKabira } from './kabira'
 import { makeTaketomi, makeTkHouses } from './taketomi'
+import { TkFerries, makeTkPort } from './tkport'
+import { FERRY, ferryFloor } from './ferry'
 import { CABIN, STEP, Tenders, stepY, type Tender } from './tender'
 import { Life, Tram } from './life'
 import { FleetCollider, type Surface } from './ships/collide'
@@ -24,7 +26,7 @@ import { Fleet } from './ships/fleet'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
-import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makeTaketomiTexture, makeTerrain, makeWater, updateGrass } from './terrain'
+import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makePortTexture, makeTaketomiTexture, makeTerrain, makeWater, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight } from './world'
 import { Stations } from './station'
 
@@ -58,6 +60,7 @@ export const VIEWS: View[] = [
   { name: 'なごみの塔', sub: '見晴らし台から赤瓦の集落を望む', x: 7250.4, z: -746.6, yaw: 2.4, pitch: -0.12, fov: 60, preset: 'golden', extra: true },
   { name: '星のや竹富島', sub: '石垣に囲まれた客室とプール', x: 6152, z: -1748, yaw: 1.06, pitch: -0.02, fov: 62, preset: 'dusk', extra: true },
   { name: 'アイヤル浜', sub: '竹富島の東の端', x: 5760, z: -1935, yaw: Math.PI / 2, pitch: 0.0, fov: 60, preset: 'golden', extra: true },
+  { name: '竹富港', sub: '石垣島からの高速船が着く浮桟橋', x: 6463, z: -131, yaw: 2.15, pitch: 0.02, fov: 64, preset: 'golden', extra: true },
 ]
 /** 竹富島の中心（地形を細かくし、木を植える） */
 const TAKETOMI = { x: 7100, z: -950 }
@@ -153,6 +156,8 @@ export class Engine {
   yaw = 0; pitch = 0; inTram = false; local = new THREE.Vector3()
   /** 乗っている連絡艇。boatLocal は艇の座標での立ち位置 */
   boat: Tender | null = null; boatLocal = new THREE.Vector3()
+  /** 乗っている高速船（TkFerries の何隻目か）。ferryLocal は船の座標での立ち位置（y は床） */
+  ferry: number | null = null; ferryLocal = new THREE.Vector3()
   preset = 'golden'
   private tYaw = 0; private tPitch = 0; private tFov = 55
   private vel = new THREE.Vector3(); private vy = 0; private bob = 0; private stepAcc = 0
@@ -163,6 +168,8 @@ export class Engine {
   private raf = 0; private last = 0; private time = 0
   private acc = 0; private frames = 0; private tick = 0
   private airport!: ReturnType<typeof makeAirport>
+  /** 石垣港と竹富港を行き来する高速船 */
+  private ferries = new TkFerries()
   private pr = 1
   /** 近景の影の範囲の中心と、そのときの太陽の向き */
   private shadowAt = new THREE.Vector3(); private shadowSun = new THREE.Vector3()
@@ -204,6 +211,7 @@ export class Engine {
     U.uCoast.value = makeCoastTexture(yards)
     U.uCoastK.value = makeKabiraTexture()
     U.uTake.value = makeTaketomiTexture()
+    U.uPort.value = makePortTexture()
     const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra)
     const terrain = makeTerrain([...spots, TAKETOMI])
     const v2 = VIEWS[1]!
@@ -212,7 +220,7 @@ export class Engine {
     s.add(terrain, grass, this.water)
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
-    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTaketomi(), makeTkHouses(list), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }, { ...TAKETOMI, r: 1500, n: 6000 }]))
+    s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTaketomi(), makeTkPort(glow), this.ferries.group, makeTkHouses(list), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }, { ...TAKETOMI, r: 1500, n: 6000 }]))
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)
@@ -276,7 +284,7 @@ export class Engine {
     const v = VIEWS[i]
     if (!v) return
     this.inTram = !!v.tram
-    this.boat = null
+    this.boat = null; this.ferry = null
     this.flying = !!v.alt
     this.ship = this.escort = null
     this.lift = null; this.fade = this.fadeTo = 0
@@ -308,7 +316,7 @@ export class Engine {
     const i = this.ship ? list.indexOf(this.ship) : -1
     const s = list[(i >= 0 ? i + 1 : this.loungeAt + 1) % list.length]!
     this.loungeAt = list.indexOf(s)
-    this.inTram = false; this.boat = null; this.flying = false
+    this.inTram = false; this.boat = null; this.ferry = null; this.flying = false
     this.lift = null; this.fade = this.fadeTo = 0
     this.tilt.identity()
     this.vel.set(0, 0, 0); this.vy = 0
@@ -357,7 +365,7 @@ export class Engine {
   }
   /** 駅のホームか階段に立っていれば、その床 */
   onStation() {
-    if (this.inTram || this.boat || this.flying || this.ship || this.lift) return null
+    if (this.inTram || this.boat || this.ferry !== null || this.flying || this.ship || this.lift) return null
     const f = stationFloor(this.pos.x, this.pos.z)
     return f && this.pos.y > f.y - 0.7 ? f : null
   }
@@ -381,6 +389,7 @@ export class Engine {
     if (this.lift) return
     if (this.inLounge() || this.inHangar()) { this.say('船内では飛べません'); return }
     if (this.boat) { this.say('連絡艇の上では飛べません'); return }
+    if (this.ferry !== null) { this.say('高速船の上では飛べません'); return }
     if (!this.flying) {
       if (this.inTram) this.leaveTram()
       this.takeoff.copy(this.pos)
@@ -531,7 +540,7 @@ export class Engine {
   private docked(s: Ship) { return !s.away && (this.flightOf(s)?.phase ?? 'dock') === 'dock' }
   /** 立っている場所に降りている、停泊中の船の光柱 */
   private gate(): Gate | null {
-    if (this.flying || this.inTram || this.boat || this.ship || this.lift) return null
+    if (this.flying || this.inTram || this.boat || this.ferry !== null || this.ship || this.lift) return null
     const p = this.pos
     for (const ship of this.fleet.ships) {
       if (!this.docked(ship)) continue
@@ -570,6 +579,7 @@ export class Engine {
   /** E: トラムの乗り降り、連絡船の乗船・下船 */
   use() {
     if (this.lift) return
+    if (this.ferry !== null) { const st = this.ferries.boats[this.ferry]!.st; this.say(st.open ? '後ろのデッキの舷門からタラップを渡って降りてください' : st.at >= 0 ? 'タラップが掛かるまでお待ちください' : `${TkFerries.PORTS[st.to]!.name} に着くまでお待ちください`); return }
     if (this.boat || this.berth()) { this.useBoat(); return }
     const g = this.gate()
     if (g) {
@@ -636,6 +646,19 @@ export class Engine {
       if (t.at !== st.i) return `${to} 行きのトラムは あと約 ${Math.ceil(t.eta(st.i) / 10) * 10} 秒で着きます`
       return t.closing ? `${to} 行き　ドアが閉まります　ご注意ください` : t.open ? `${to} 行き　開いているドアから乗れます　発車まで ${Math.ceil(t.wait)} 秒` : t.door > 0 ? `${to} 行き　ドアが開きます` : `${to} 行きのトラムが到着しました`
     }
+    if (this.ferry !== null) {
+      const b = this.ferries.boats[this.ferry]!, st = b.st, P = TkFerries.PORTS
+      if (st.at < 0) return `高速船 ${b.name}　${P[st.to]!.name} 行き　到着まで約 ${Math.ceil(st.eta)} 秒`
+      return st.open ? `${P[st.at]!.name}　後ろのデッキの舷門からタラップで降りられます　出発まで ${Math.ceil(st.wait)} 秒` : st.wait > 20 ? `${P[st.at]!.name} に着きました　タラップを掛けています` : `${P[st.at]!.name}　まもなく出発します`
+    }
+    {
+      const n = this.ferryPier()
+      if (n) {
+        const P = TkFerries.PORTS, to = P[1 - n.port]!.name
+        if (n.boat >= 0) { const st = this.ferries.boats[n.boat]!.st; return st.open ? `${to} 行きの高速船　船の後ろのタラップから乗れます　出発まで ${Math.ceil(st.wait)} 秒` : st.wait > 20 ? `${to} 行きの高速船が着きました　タラップを掛けています` : `${to} 行きの高速船　まもなく出発します` }
+        return `${to} 行きの高速船は あと約 ${Math.ceil(n.eta / 10) * 10} 秒で着きます`
+      }
+    }
     if (this.boat) {
       const b = this.boat, st = b.state()
       if (st.at < 0) return `${b.stopName(1 - st.leg)} 行き　到着まで ${Math.ceil(st.eta)} 秒`
@@ -651,6 +674,33 @@ export class Engine {
   private berth() {
     if (this.flying || this.inTram || this.boat || this.lift) return null
     return this.tenders.near(this.pos, this.ship)
+  }
+  /** 高速船ののりばに立っているか */
+  private ferryPier() {
+    if (this.flying || this.inTram || this.boat || this.ferry !== null || this.ship || this.lift) return null
+    return this.ferries.near(this.pos)
+  }
+  private ferryYaw(i: number) { const f = new THREE.Vector3(1, 0, 0).applyQuaternion(this.ferries.boats[i]!.o.quaternion); return Math.atan2(-f.z, f.x) }
+  /** のりばからタラップへ歩き入ると高速船に乗る */
+  private boardFerry() {
+    const h = this.ferries.boardAt(this.pos)
+    if (!h) return false
+    const by = this.ferryYaw(h.i), b = this.ferries.boats[h.i]!
+    this.ferry = h.i
+    this.ferryLocal.copy(h.local)
+    this.yaw -= by; this.tYaw -= by; this.vel.applyAxisAngle(UP_Y, -by); this.vy = 0
+    this.say(`高速船 ${b.name} に乗りました　${TkFerries.PORTS[b.st.to]!.name} 行き`)
+    return true
+  }
+  /** タラップを渡りきって、のりばへ降りる */
+  private leaveFerry() {
+    const i = this.ferry!, b = this.ferries.boats[i]!, by = this.ferryYaw(i)
+    const p = this.ferryLocal.clone().applyMatrix4(b.o.matrixWorld)
+    this.yaw += by; this.tYaw += by; this.vel.applyAxisAngle(UP_Y, by); this.vy = 0
+    this.ferry = null
+    p.y = Math.max(p.y, walkHeight(p.x, p.z))
+    this.pos.copy(p)
+    this.say(`${TkFerries.PORTS[b.st.at]!.name} に降りました`)
   }
   /** 連絡艇の向き（世界座標での船首の方位） */
   private boatYaw(b: Tender) { const f = new THREE.Vector3(1, 0, 0).applyQuaternion(b.group.quaternion); return Math.atan2(-f.z, f.x) }
@@ -795,7 +845,7 @@ export class Engine {
     const f = +has('KeyW', 'ArrowUp') - +has('KeyS', 'ArrowDown'), st = +has('KeyD', 'ArrowRight') - +has('KeyA', 'ArrowLeft')
     const run = has('ShiftLeft', 'ShiftRight')
     const len = Math.hypot(f, st) || 1
-    const sp = this.inTram || this.boat ? 1.5 : run ? (has('AltLeft') ? 40 : 10) : 2.6
+    const sp = this.inTram || this.boat ? 1.5 : this.ferry !== null ? 2.2 : run ? (has('AltLeft') ? 40 : 10) : 2.6
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw)
     const a = 1 - Math.exp(-dt * 9)
     const walk = !this.flying && !this.lift
@@ -810,6 +860,27 @@ export class Engine {
     const by = Math.abs(Math.sin(this.bob)) * Math.min(1, speed / 2.6) * 0.035
     if (this.lift) {
       this.climb(dt)
+    } else if (this.ferry !== null) {
+      // 船内を歩く: 客室の通路、後ろの扉口と後部デッキ。港でタラップが掛かっていれば、舷門から渡って降りられる
+      const L = this.ferryLocal, b = this.ferries.boats[this.ferry]!, pl = this.ferries.plank(this.ferry)
+      const nx = L.x + this.vel.x * dt, nz = L.z + this.vel.z * dt
+      if (pl && nx * pl.s > pl.x1 - 0.12 && L.z > FERRY.gate[0] && L.z < FERRY.gate[1]) { L.x = nx; this.leaveFerry(); return }
+      if (ferryFloor(nx, nz, pl) !== null) { L.x = nx; L.z = nz } else if (ferryFloor(nx, L.z, pl) !== null) L.x = nx
+      else if (ferryFloor(L.x, nz, pl) !== null) L.z = nz
+      // タラップが引き込まれ始めたら、板の上の人は岸側の半分なら降ろし、船側の半分なら甲板へ戻す
+      if (ferryFloor(L.x, L.z, pl) === null) {
+        const P = b.st.at >= 0 ? TkFerries.PORTS[b.st.at]!.plank : null
+        if (P && L.x * P.s > (P.x0 + P.x1) / 2 && L.x * P.s > FERRY.half) { L.x = P.s * (P.x1 - 0.05); L.y = P.y1; this.leaveFerry(); return }
+        L.x = clamp(L.x, -(FERRY.beam / 2 - 0.5), FERRY.beam / 2 - 0.5)
+        if (ferryFloor(L.x, L.z, pl) === null) { L.x = 0; L.z = clamp(L.z, FERRY.rear + 1, FERRY.stern - 0.5) }
+      }
+      L.y = ferryFloor(L.x, L.z, pl) ?? FERRY.deck
+      this.stepAcc += speed * dt
+      if (this.stepAcc > 1.25) { this.stepAcc = 0; this.audio.step(false) }
+      const o = b.o, p = L.clone(); p.y += 1.62 + by
+      this.cam.position.copy(p.applyMatrix4(o.matrixWorld))
+      this.pos.copy(L).applyMatrix4(o.matrixWorld)
+      this.cam.quaternion.copy(o.quaternion).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')))
     } else if (this.boat) {
       // 客室の中を歩く: 座席の間の通路と、後ろの立ち席。踏み段が下りていれば、左舷の扉口から踏み段を下りて外へ出られる
       const L = this.boatLocal, C = CABIN, b = this.boat, open = b.walkable
@@ -857,6 +928,7 @@ export class Engine {
       this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt
       resolve(this.pos, ox, oz)
       if (this.nearBoats(null, ox, oz)) return
+      if (this.boardFerry()) return
       // ホームから、停車中のトラムの開いている扉口へ歩き入ると乗る
       if (up && up.kind === 'platform' && this.tram.at === up.i && this.tram.open) {
         const q = this.tramLocal(this.pos)
@@ -904,10 +976,11 @@ export class Engine {
       const g = this.inTram ? 0.9 : 0.9 * Math.exp(-this.cam.position.distanceTo(this.tram.train.position) / 45)
       if (g > 0.02) this.audio.door(this.tram.chime, g)
     }
-    this.stations.update(dt, this.inTram || this.boat || this.flying || this.ship || this.lift ? null : this.pos, this.tram)
+    this.stations.update(dt, this.inTram || this.boat || this.ferry !== null || this.flying || this.ship || this.lift ? null : this.pos, this.tram)
     this.tenders.update(dt)
     this.life.update(this.time, dt, this.cam)
     this.airport.update(this.time)
+    this.ferries.update(this.time)
     this.crossing.update(this.time)
     const E = this.escort, before = E && E.deltaInv.clone()
     this.fleet.update(this.time, dt)
@@ -981,6 +1054,7 @@ export class Engine {
   place() {
     if (this.inTram) { const t = this.tram; return t.at >= 0 ? `高架トラム 石垣臨港線　${STATIONS[t.at]!.name}駅` : `高架トラム 石垣臨港線　${STATIONS[t.bound]!.name} 行き` }
     { const st = this.onStation(); if (st) return st.kind === 'hall' ? `${STATIONS[st.i]!.name}駅 コンコース` : `高架トラム ${STATIONS[st.i]!.name}駅` }
+    if (this.ferry !== null) { const b = this.ferries.boats[this.ferry]!, st = b.st, P = TkFerries.PORTS; return st.at >= 0 ? `高速船 ${b.name}　${P[st.at]!.name}` : `高速船 ${b.name}　${P[st.to]!.name} 行き　八重山の海の上` }
     if (this.boat) { const b = this.boat, st = b.state(); return st.at >= 0 ? `連絡艇 はやて　${b.stopName(st.at)}` : `連絡艇 はやて　${b.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
     const { x, z } = this.pos, d = z - shore(x)
     const alt = (y: number) => y >= 20000 ? `${(y / 1000).toFixed(1)} km` : `${Math.round(y)} m`

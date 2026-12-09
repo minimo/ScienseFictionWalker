@@ -282,6 +282,59 @@ export const inHoshinoya = (x: number, z: number) => x > 5960 && x < 6230 && z >
 export const tkBeach = /* @__PURE__ */ fill(TKG, [...TK_BEACHES.map(tkRing), ...HOSHINOYA.map(gardenRing)])
 const TKX1 = TKG.x0 + (TKG.w - 1) * TKG.s, TKZ1 = TKG.z0 + (TKG.h - 1) * TKG.s
 
+// ---- 竹富港（竹富東港） ----
+/** 港の範囲。この中は細かい海岸線（2 m 格子）を使い、岸壁の前の海を掘り下げ、陸を岸壁の高さに均す（縁の 40 m でぼかす） */
+export const TKPORT = { x0: 6190, x1: 6700, z0: -480, z1: 110 }
+/** 岸壁の線（OSM の海岸線のうち、港の岸壁になっている所。南の漁港の突堤から北東の浮桟橋の岸壁まで）。陸は進む向きの右（法線 (dz, -dx)） */
+export const TK_QUAY: [number, number][] = [[6247, -467], [6217, -440], [6247, -400], [6276, -423], [6306, -383], [6260, -345], [6292, -305], [6300, -313], [6311, -297], [6319, -304], [6376, -230], [6299, -167], [6343, -112], [6425, -175], [6500, -81]]
+/** 岸壁の天端（エプロン）の奥行き。地形はこの内側で海底まで落とし、エプロンの床で覆う */
+export const TK_APRON = 12
+export const PG = { x0: TKPORT.x0 - 40, z0: TKPORT.z0 - 40, s: 2, w: (TKPORT.x1 - TKPORT.x0 + 80) / 2 + 1, h: (TKPORT.z1 - TKPORT.z0 + 80) / 2 + 1 }
+/** 港の細かい海岸線（陸が正） */
+export const portSdf = /* @__PURE__ */ buildSdf(PG, coastRings.filter(r => r.some((v, i) => i % 2 === 0 && v > PG.x0 - 500 && v < PG.x0 + PG.w * PG.s + 500)))
+/** 岸壁の前の掘り下げた度合い（海側は岸壁から 45 m まで 1、75 m で 0）と、陸側のエプロンの範囲（1） */
+export const portDeep = /* @__PURE__ */ (() => {
+  const a = new Float32Array(PG.w * PG.h), Q = TK_QUAY
+  for (let j = 0; j < PG.h; j++) for (let i = 0; i < PG.w; i++) {
+    const x = PG.x0 + i * PG.s, z = PG.z0 + j * PG.s, k = j * PG.w + i
+    let best = 1e9, apron = false
+    for (let e = 0; e < Q.length - 1; e++) {
+      const [ax, az] = Q[e]!, [bx, bz] = Q[e + 1]!, ux = bx - ax, uz = bz - az, L2 = ux * ux + uz * uz
+      const t = ((x - ax) * ux + (z - az) * uz) / L2, tc = clamp(t)
+      best = Math.min(best, Math.hypot(x - ax - ux * tc, z - az - uz * tc))
+      // 陸側の帯（端の岸壁は線の外へはみ出さない）
+      const v = ((x - ax) * uz - (z - az) * ux) / Math.sqrt(L2)
+      if (t > -0.001 && t < 1.001 && v > -1 && v < TK_APRON + 0.5) apron = true
+      if (e > 0 && Math.hypot(x - ax, z - az) < TK_APRON + 0.5) apron = true
+    }
+    a[k] = portSdf[k]! < 0 ? smooth(75, 45, best) : apron ? 1 : 0
+  }
+  return a
+})()
+/** 防波堤の内側（波が立たない）。北の防波堤と東の小さな防波堤、南の漁港までを囲む */
+const HARBOR: [number, number][] = [[5975, -188], [6052, -190], [6149, -147], [6478, 88], [6577, 10], [6665, -20], [6600, -170], [6400, -280], [6280, -500], [6080, -420]]
+export const portHarbor = /* @__PURE__ */ (() => {
+  const a = new Float32Array(PG.w * PG.h), n = HARBOR.length
+  for (let j = 0; j < PG.h; j++) for (let i = 0; i < PG.w; i++) {
+    const x = PG.x0 + i * PG.s, z = PG.z0 + j * PG.s
+    let c = false
+    for (let e = 0, f = n - 1; e < n; f = e++) {
+      const [ax, az] = HARBOR[e]!, [bx, bz] = HARBOR[f]!
+      if (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax) c = !c
+    }
+    a[j * PG.w + i] = c ? 1 : 0
+  }
+  return a
+})()
+const portW = (x: number, z: number) => smooth(TKPORT.x0 - 40, TKPORT.x0, x) * smooth(TKPORT.x1 + 40, TKPORT.x1, x) * smooth(TKPORT.z0 - 40, TKPORT.z0, z) * smooth(TKPORT.z1 + 40, TKPORT.z1, z)
+/** 竹富港の岸壁の前（掘り下げた海、またはエプロン）か（0〜1） */
+export const tkPortDeep = (x: number, z: number) => {
+  const w = x < PG.x0 || z < PG.z0 || x > PG.x0 + (PG.w - 1) * PG.s || z > PG.z0 + (PG.h - 1) * PG.s ? 0 : portW(x, z)
+  return w > 0 ? w * grid(portDeep, PG.w, PG.h, (x - PG.x0) / PG.s, (z - PG.z0) / PG.s) : 0
+}
+/** 港の建物（市街の箱の建物を出さず、tkport.ts で建てる）: 竹富港ターミナルと、ゆがふ館 */
+export const inTkPortSite = (x: number, z: number) => Math.hypot(x - 6431, z + 198) < 26 || Math.hypot(x - 6512, z + 226) < 14
+
 const grid = (a: ArrayLike<number>, w: number, h: number, u: number, v: number) => {
   u = clamp(u, 0, w - 1.001); v = clamp(v, 0, h - 1.001)
   const i = Math.floor(u), j = Math.floor(v), k = j * w + i
@@ -297,6 +350,8 @@ export function coast(x: number, z: number) {
   let d = grid(sdfData, SDF.w, SDF.h, (x - SDF.x0) / SDF.s, (z - SDF.z0) / SDF.s)
   const k = kabiraW(x, z)
   if (k > 0) d = lerp(d, grid(ksdfData, KSDF.w, KSDF.h, (x - KSDF.x0) / KSDF.s, (z - KSDF.z0) / KSDF.s), k)
+  const p = x < PG.x0 || z < PG.z0 || x > PG.x0 + (PG.w - 1) * PG.s || z > PG.z0 + (PG.h - 1) * PG.s ? 0 : portW(x, z)
+  if (p > 0) d = lerp(d, grid(portSdf, PG.w, PG.h, (x - PG.x0) / PG.s, (z - PG.z0) / PG.s), p)
   return lerp(d, a, w)
 }
 /** 街路のある範囲か */
@@ -309,7 +364,11 @@ uniform sampler2D uCoast,uCoastK;
 float kabiraW(vec2 p){ return smoothstep(${KSDF.x0.toFixed(1)},${(KSDF.x0 + 120).toFixed(1)},p.x)*smoothstep(${KX1.toFixed(1)},${(KX1 - 120).toFixed(1)},p.x)*smoothstep(${KSDF.z0.toFixed(1)},${(KSDF.z0 + 120).toFixed(1)},p.y)*smoothstep(${KZ1.toFixed(1)},${(KZ1 - 120).toFixed(1)},p.y); }
 /** 川平湾の細かい海岸線の格子: r = 海岸線からの距離、g = 浜、b = 小島からの距離 */
 vec3 kabiraC(vec2 p){ return texture2D(uCoastK,((p-vec2(${KSDF.x0.toFixed(1)},${KSDF.z0.toFixed(1)}))/${KSDF.s.toFixed(1)}+.5)/vec2(${KSDF.w}.,${KSDF.h}.)).rgb; }
-uniform sampler2D uTake;
+uniform sampler2D uTake,uPort;
+/** 竹富港の細かい格子を使う度合い */
+float portW(vec2 p){ return smoothstep(${(TKPORT.x0 - 40).toFixed(1)},${TKPORT.x0.toFixed(1)},p.x)*smoothstep(${(TKPORT.x1 + 40).toFixed(1)},${TKPORT.x1.toFixed(1)},p.x)*smoothstep(${(TKPORT.z0 - 40).toFixed(1)},${TKPORT.z0.toFixed(1)},p.y)*smoothstep(${(TKPORT.z1 + 40).toFixed(1)},${TKPORT.z1.toFixed(1)},p.y); }
+/** 竹富港の格子: r = 海岸線からの距離、g = 岸壁の前の掘り下げた所、b = 防波堤の内側 */
+vec3 portC(vec2 p){ return texture2D(uPort,((p-vec2(${PG.x0.toFixed(1)},${PG.z0.toFixed(1)}))/${PG.s.toFixed(1)}+.5)/vec2(${PG.w}.,${PG.h}.)).rgb; }
 /** 竹富島の中か */
 float taketomiW(vec2 p){ return smoothstep(${TKG.x0.toFixed(1)},${(TKG.x0 + 150).toFixed(1)},p.x)*smoothstep(${TKX1.toFixed(1)},${(TKX1 - 150).toFixed(1)},p.x)*smoothstep(${TKG.z0.toFixed(1)},${(TKG.z0 + 150).toFixed(1)},p.y)*smoothstep(${TKZ1.toFixed(1)},${(TKZ1 - 150).toFixed(1)},p.y); }
 /** 竹富島の格子: r = 集落、g = 浜 */
@@ -327,6 +386,7 @@ float coastD(vec2 p){
   float w=smoothstep(0.,60.,p.x-(${TOWN.x0.toFixed(1)}))*smoothstep(0.,60.,${TOWN.x1.toFixed(1)}-p.x)*(1.-smoothstep(1800.,2600.,a));
   float d=texture2D(uCoast,((p-vec2(${SDF.x0.toFixed(1)},${SDF.z0.toFixed(1)}))/${SDF.s.toFixed(1)}+.5)/vec2(${SDF.w}.,${SDF.h}.)).r;
   float k=kabiraW(p); if(k>0.) d=mix(d,kabiraC(p).r,k);
+  float q=portW(p); if(q>0.) d=mix(d,portC(p).r,q);
   return mix(d,a,w);
 }`
 
@@ -357,7 +417,15 @@ const fine = (p: Patch, x: number, z: number, d: number) => {
 
 /** 地形の高さ */
 export function height(x: number, z: number) {
-  const d = coast(x, z)
+  const d = coast(x, z), y = ground(x, z, d)
+  const p = x < PG.x0 || z < PG.z0 || x > PG.x0 + (PG.w - 1) * PG.s || z > PG.z0 + (PG.h - 1) * PG.s ? 0 : portW(x, z)
+  if (p <= 0) return y
+  // 竹富港: 陸は岸壁の高さに均す。岸壁の前の海は深く掘り下げ、地形はエプロンの床の下（岸壁の線から 2.5 m 以内）で海底まで落とす
+  const flat = d > 0 ? lerp(y, STREET_Y, p * smooth(160, 100, d)) : y, k = p * grid(portDeep, PG.w, PG.h, (x - PG.x0) / PG.s, (z - PG.z0) / PG.s)
+  return k > 0 ? lerp(flat, d > 0 ? lerp(-5.5, flat, smooth(0.3, 2.5, d)) : -5.5, k) : flat
+}
+/** 港などで手を加える前の地形の高さ */
+function ground(x: number, z: number, d: number) {
   // 川平湾は砂浜が狭く、すぐ深くなる。小島の根元は切り立っていて、すぐ水に入る
   const kw = d < 0 ? kabiraW(x, z) : 0
   if (kw > 0) {
@@ -405,8 +473,16 @@ export const blocked = (x: number, z: number, r: number) => (cells.get(cellKey(M
 })
 
 /** 歩行面の高さ（縁石・岸壁・桟橋を含む） */
-/** 歩ける細長い桟橋（a から b、半幅 hw、上面の高さ y）。竹富島の西桟橋など */
-export const DECKS: { ax: number; az: number; bx: number; bz: number; hw: number; y: number }[] = []
+/** 歩ける細長い桟橋（a から b、半幅 hw、上面の高さ y。y1 があれば b の端では y1 の坂）。竹富島の西桟橋、竹富港の浮桟橋と渡り橋など */
+export const DECKS: { ax: number; az: number; bx: number; bz: number; hw: number; y: number; y1?: number }[] = []
+/** 桟橋の上面の高さ */
+const deckY = (k: (typeof DECKS)[number], x: number, z: number) => {
+  if (k.y1 === undefined) return k.y
+  const ux = k.bx - k.ax, uz = k.bz - k.az
+  return lerp(k.y, k.y1, clamp(((x - k.ax) * ux + (z - k.az) * uz) / (ux * ux + uz * uz)))
+}
+/** 波打ち際の限界（海岸線からの距離）。竹富港の岸壁の前は深いので、岸壁の縁より先へは出られない */
+const seaLimit = (x: number, z: number) => (tkPortDeep(x, z) > 0.5 ? 0.4 : -46)
 const onDeck = (x: number, z: number, m = 0) => DECKS.find(k => {
   const ux = k.bx - k.ax, uz = k.bz - k.az, L = Math.hypot(ux, uz), t = ((x - k.ax) * ux + (z - k.az) * uz) / (L * L)
   return t > 0 && t < 1 && Math.abs(((x - k.ax) * uz - (z - k.az) * ux) / L) < k.hw - m
@@ -435,7 +511,9 @@ export function walkHeight(x: number, z: number) {
   const tf = towerFloor(x, z)
   if (tf >= 0 && tf !== Infinity) return TOWER.y + tf
   const dk = onDeck(x, z)
-  if (dk) return Math.max(dk.y, height(x, z))
+  if (dk) return Math.max(deckY(dk, x, z), height(x, z))
+  // 竹富港のエプロン（地形はその下で海底へ落としてある）
+  if (tkPortDeep(x, z) > 0.5 && coast(x, z) > -0.5) return STREET_Y + 0.02
   if (z < PIER.z0 && z > PIER.z1 - 12 && Math.abs(x - PIER.x) < PIER.w) return STREET_Y
   if (z < PIER.z0 && (onQuay(x, z) || onDock(x, z))) return STREET_Y
   if (Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR) return STREET_Y
@@ -453,7 +531,7 @@ const onPier = (x: number, z: number) =>
   || Math.hypot(x - PIER.x, z - PIER.padZ) < PIER.padR - 1
 
 /** 歩いて立てる場所か（桟橋・岸壁・発着場、または波打ち際より陸側） */
-export const standable = (x: number, z: number) => onPier(x, z) || !!onDeck(x, z, 0.5) || coast(x, z) >= -46
+export const standable = (x: number, z: number) => onPier(x, z) || !!onDeck(x, z, 0.5) || coast(x, z) >= seaLimit(x, z)
 
 /** 進行方向 1.5m 先までの平均勾配で登坂可否を判定（下りは制限しない） */
 function tooSteep(ox: number, oz: number, x: number, z: number) {
@@ -484,7 +562,7 @@ export function resolve(p: { x: number; z: number }, ox: number, oz: number, r =
     return
   }
   // 西桟橋のような歩ける桟橋の上では沖まで行けるが、両脇の海へは降りられない
-  const sea = (x: number, z: number) => !onDeck(x, z, 0.35) && coast(x, z) < -46
+  const sea = (x: number, z: number) => !onDeck(x, z, 0.35) && coast(x, z) < seaLimit(x, z)
   const dk = onDeck(ox, oz, 0.35)
   if (dk && sea(p.x, p.z)) {
     // 縁に沿って滑らせる（桟橋の幅の内側へ押し戻す）
@@ -495,10 +573,10 @@ export function resolve(p: { x: number; z: number }, ox: number, oz: number, r =
   } else if (!onPier(p.x, p.z) && !onDeck(p.x, p.z, 0.35)) {
     // 波打ち際より沖へは出られない。岸へ向かう勾配に沿って押し戻す
     for (let i = 0; i < 3; i++) {
-      const d = coast(p.x, p.z)
-      if (d >= -46) break
+      const d = coast(p.x, p.z), lim = seaLimit(p.x, p.z)
+      if (d >= lim) break
       const gx = (coast(p.x + 2, p.z) - coast(p.x - 2, p.z)) / 4, gz = (coast(p.x, p.z + 2) - coast(p.x, p.z - 2)) / 4
-      const k = (-45.99 - d) / Math.max(0.2, gx * gx + gz * gz)
+      const k = (lim + 0.01 - d) / Math.max(0.2, gx * gx + gz * gz)
       p.x += gx * k; p.z += gz * k
     }
     // 急斜面は登れないが、等高線方向へは滑って進める

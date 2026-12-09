@@ -108,6 +108,8 @@ interface Gate { ship: Ship; top: THREE.Vector3; bot: THREE.Vector3 }
 /** 光柱の昇降。up は乗船、go は昇降中（下船は暗転してから降り始める） */
 interface Lift extends Gate { up: boolean; go: boolean; t: number; dur: number; from: THREE.Vector3; deck?: THREE.Vector3 }
 const next = () => new Promise(r => setTimeout(r, 16))
+/** 早送りの倍率（X キーで順に切り替える） */
+const SPEEDS = [1, 2, 3, 5, 10]
 /** よくある画面の書き換え回数（Hz）。見た FPS の最大から、どれに張り付いているかを見積もる */
 const HZ = [60, 75, 90, 100, 120, 144, 165, 240]
 
@@ -165,6 +167,8 @@ export class Engine {
   private pmrem!: THREE.PMREMGenerator
   private envScene = new THREE.Scene()
   private envRT?: THREE.WebGLRenderTarget
+  /** 早送りの倍率（X キーで 1→2→3→5→10→1 倍）。乗り物・人・船など世界の時間だけ速め、自分の歩く速さと視点の動きは等速のまま */
+  private speed = 1
   private raf = 0; private last = 0; private time = 0
   private acc = 0; private frames = 0; private tick = 0
   private airport!: ReturnType<typeof makeAirport>
@@ -178,7 +182,7 @@ export class Engine {
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number }) => void = () => {}
+  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number; speed: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -808,6 +812,7 @@ export class Engine {
       if (e.code === 'KeyL') this.toLounge()
       if (e.code === 'KeyC') this.cine = !this.cine
       if (e.code === 'KeyM') this.audio.toggle()
+      if (e.code === 'KeyX') { this.speed = SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length]!; this.say(this.speed === 1 ? '等速に戻しました' : `${this.speed} 倍速で早送りします`) }
     })
     on(window, 'keyup', (e: KeyboardEvent) => this.keys.delete(e.code))
     on(window, 'blur', () => this.keys.clear())
@@ -966,7 +971,9 @@ export class Engine {
     if (Math.abs(this.cam.fov - this.tFov) > 0.01) { this.cam.fov += (this.tFov - this.cam.fov) * (1 - Math.exp(-dt * 10)); this.cam.updateProjectionMatrix() }
   }
 
-  frame(dt: number) {
+  frame(real: number) {
+    // 世界の時間は早送りの倍率で進める。1 回に進める量は等速の上限（0.05 秒）の倍率倍まで
+    const dt = real * this.speed
     this.time += dt
     U.uTime.value = this.time
     this.tram.hold = this.inDoorway()
@@ -988,8 +995,8 @@ export class Engine {
     if (E && before) this.ride.copy(E.delta).multiply(before)
     const on = this.ship ?? this.escort
     if (on) this.tilt.setFromRotationMatrix(on.delta)
-    else if (this.tilt.w < 1) this.tilt.slerp(new THREE.Quaternion(), 1 - Math.exp(-dt * 2))
-    this.move(dt)
+    else if (this.tilt.w < 1) this.tilt.slerp(new THREE.Quaternion(), 1 - Math.exp(-real * 2))
+    this.move(real)
     this.life.people(dt, this.cam)
     this.setSpace()
     this.rebake()
@@ -1035,9 +1042,9 @@ export class Engine {
     this.tick++
     this.final.uniforms.uT!.value = this.time
     this.final.uniforms.uCine!.value = this.cine ? 1 : 0
-    this.fade = this.fadeTo > this.fade ? Math.min(this.fadeTo, this.fade + dt / 0.45) : Math.max(this.fadeTo, this.fade - dt / 0.7)
+    this.fade = this.fadeTo > this.fade ? Math.min(this.fadeTo, this.fade + real / 0.45) : Math.max(this.fadeTo, this.fade - real / 0.7)
     this.final.uniforms.uFade!.value = this.fade
-    this.composer.render(dt)
+    this.composer.render(real)
   }
 
   /** 航行中の船の自己影は、傾きか脚が変わったときだけ焼き直す */
@@ -1092,7 +1099,7 @@ export class Engine {
     return `${on.ship.name}　${on.label()}${eta}`
   }
   private emit() {
-    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop })
+    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop, speed: this.speed })
   }
   start() {
     this.last = performance.now()

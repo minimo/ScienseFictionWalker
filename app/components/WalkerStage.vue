@@ -8,7 +8,7 @@ const error = ref('')
 const started = ref(false)
 const help = ref(true)
 const views = ref<{ name: string; sub: string }[]>([])
-const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0, pr: 0, prTop: 0 })
+const st = reactive({ note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0, pr: 0, prTop: 0, speed: 1 })
 let engine: Engine | undefined
 let dead = false
 
@@ -96,7 +96,7 @@ function enter(i?: number) {
     </div>
     <template v-else>
       <div v-if="help" class="hud">
-        <p class="where">{{ st.place }}<small>{{ st.preset }}</small></p>
+        <p class="where">{{ st.place }}<small>{{ st.preset }}{{ st.speed > 1 ? `　▶▶ ${st.speed} 倍速` : '' }}</small></p>
         <p v-if="st.trip" class="trip">{{ st.trip }}</p>
         <dl>
           <dt>W A S D</dt><dd>{{ st.flying ? '視線の方向へ飛ぶ（Shift で加速、＋Alt で超高速）' : '歩く（Shift で走る、＋Alt で高速移動）' }}</dd>
@@ -108,6 +108,7 @@ function enter(i?: number) {
           <dt>1 – 9, 0</dt><dd>視点を移動</dd>
           <dt>L</dt><dd>船の展望室へ（押すごとに次の船）</dd>
           <dt>T</dt><dd>時間帯を変える</dd>
+          <dt>X</dt><dd>早送り（等速 → 2 → 3 → 5 → 10 倍速 → 等速）</dd>
           <dt>G</dt><dd>船を glTF で書き出す</dd>
           <dt>C / M / H</dt><dd>シネマ枠 / 消音 / 表示切替</dd>
         </dl>

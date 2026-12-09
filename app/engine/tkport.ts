@@ -367,12 +367,19 @@ export class TkFerries {
       const a = pts[Math.max(0, i - 1)]!, b = pts[Math.min(pts.length - 1, i + 1)]!, dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz), o = i === 0 || i === pts.length - 1 ? 8 : 18
       return [x - (dz / L) * o, z + (dx / L) * o]
     })
-    const go = new Run([iOut, ...keepRight(ROUTE), ...tIn], 12, 0.12, 0.6)
-    const ret = new Run([tOut, ...keepRight([...ROUTE].reverse()), ...iIn], 12, 0.12, 0.6)
     const back = (a: P2, b: P2) => new Run([a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], b], 1.8, 0.1, 0.25)
     const turnT = (a: number, b: number) => 6 + Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a))) / 0.1
     const head = (run: Run, s: number) => { const d = run.curve.getTangentAt(s); return yawOf(d.x, d.z) }
+    // 片道は 10 分（桟橋を離れてから向こうの桟橋に着くまで）。後進と回頭の残りの時間で走りきる最高速度を求める
+    const TRIP = 10 * 60
+    const timed = (pts: P2[], rest: (r: Run) => number) => {
+      let lo = 2, hi = 30
+      for (let n = 0; n < 24; n++) { const m = (lo + hi) / 2, r = new Run(pts, m, 0.12, 0.6); if (r.T + rest(r) > TRIP) lo = m; else hi = m }
+      return new Run(pts, hi, 0.12, 0.6)
+    }
     const tBack = back([tb.x, tb.z], tOut), iBack = back(ib, iOut)
+    const ret = timed([tOut, ...keepRight([...ROUTE].reverse()), ...iIn], r => tBack.T + turnT(tYaw, head(r, 0)))
+    const go = timed([iOut, ...keepRight(ROUTE), ...tIn], r => iBack.T + turnT(iYaw, head(r, 0)))
     const tTurn = turnT(tYaw, head(ret, 0)), iTurn = turnT(iYaw, head(go, 0))
     const DWELL = 150
     this.steps = [
@@ -489,7 +496,7 @@ export class TkFerries {
         yaw = st.from + d * f
       }
       // 波に揺られる。走っている間は船首を少し上げる
-      const w = time * 1.1 + i * 2.1, fast = st.run && !st.back ? v / 12 : 0
+      const w = time * 1.1 + i * 2.1, fast = st.run && !st.back ? Math.min(1, v / 12) : 0
       // 着いている間は係留されているので揺れを小さくする
       const sway = at >= 0 ? 0.35 : 1
       b.o.position.set(x, sway * 0.05 * Math.sin(w) + 0.12 * fast, z)

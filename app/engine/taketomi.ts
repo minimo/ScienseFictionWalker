@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch } from './atmosphere'
 import { M4, hipGeometry, simpleMat, tileMaterial } from './city'
 import { cullers } from './lod'
-import { barkMaterial, fukugiModel, leafMaterial, shrubModel } from './plants'
+import { FADE_PRE, FADE_V, type Fade, barkMaterial, fadeFrag, fadeKey, farLeafMaterial, fukugiModel, leafMaterial, shrubModel, treeModels } from './plants'
 import { nearestRoad, roadGap, segs } from './roads'
 import { HOSHINOYA, HOSHI_POOL, TK_LINES, TK_PIERS } from './taketomi-data'
 import type { House } from './town'
@@ -104,7 +104,8 @@ function makeWalls() {
   akayamaPark(r, wall, hedge, fukugi)
   hoshinoyaWalls(r, wall, hedge, fukugi, flower)
   hoshinoyaGreen(r, hedge, fukugi, flower)
-  aiyaruForest(r, hedge, fukugi)
+  const forest: THREE.Matrix4[][] = [[], [], []]
+  aiyaruForest(r, hedge, fukugi, forest)
   const g = new THREE.Group()
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number, shadow: boolean, r0 = 0) => {
     if (!ms.length) return
@@ -115,27 +116,27 @@ function makeWalls() {
     cullers.add(o, r1, false, r0)
     g.add(o)
   }
-  const leaf = (key: string, a: string, b: string) => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), {
-    key, vertPars: 'varying float vK;', vertPre: 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;',
-    color: `diffuseColor.rgb=mix(${a},${b},vK)*(.45+1.1*vn(vWP.xz*2.6+vWP.y*2.1));`,
-  })
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
   add(box, stoneMaterial(), wall, 900, true)
-  // 遠景（200 m より先）だけ単色の球、手前は葉の板を重ねた形と枝
-  const green = leaf('tkhedge', 'vec3(.030,.060,.018)', 'vec3(.070,.105,.032)')
-  const bloomFar = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), {
-    key: 'tkbloom', vertPars: 'varying float vK;', vertPre: 'vK=fract(instanceMatrix[3].x*.31+instanceMatrix[3].z*.17);', fragPars: 'varying float vK;',
-    color: `{ float f=smoothstep(.5,.68,vn(vWP.xz*3.3+vWP.y*2.7)*.75+vn(vWP.xz*11.+vWP.y*9.)*.35+.1*vK)*.85;
-      vec3 fl=vK<.6?vec3(.40,.03,.16):vK<.85?vec3(.48,.13,.05):vec3(.52,.42,.46);
-      diffuseColor.rgb=mix(vec3(.035,.065,.02)*(.5+vn(vWP.xz*2.)),fl*(.7+.5*vn(vWP.xz*9.)),f); }`,
-  })
-  const fkFar = leaf('tkfukugi', 'vec3(.020,.050,.016)', 'vec3(.045,.080,.024)')
-  // 近景の葉: 生け垣はふつうの緑、フクギは濃くつやのある緑、花木は赤い花びらをブーゲンビリアの赤紫・橙とハイビスカスの赤に塗り分ける
-  const shrubLeaf = leafMaterial('tkshrub', 'diffuseColor.rgb*=mix(vec3(.85,.95,.8),vec3(1.05,1.,.85),vK);')
-  const fkLeaf = leafMaterial('tkfkleaf', 'diffuseColor.rgb*=vec3(.5,.68,.45)*mix(.8,1.05,vK);', 0.66)
-  const bloomLeaf = leafMaterial('tkbloomleaf', `{ float fl=smoothstep(.04,.16,diffuseColor.r-diffuseColor.g*1.3), L=dot(diffuseColor.rgb,vec3(.6,.3,.1));
+  // 近景（葉の板）・中景（大きめの板）・遠景（かたまり）を距離で切り替える。境の前後では画素を混ぜて少しずつ入れ替える
+  const NF: Fade = { out: [36, 64] }, MF: Fade = { in: [36, 64], out: [125, 185] }, FF: Fade = { in: [125, 185] }
+  // 葉の色味: 生け垣はふつうの緑、フクギは濃くつやのある緑、花木は赤い花びらをブーゲンビリアの赤紫・橙とハイビスカスの赤に塗り分ける
+  const TS = 'diffuseColor.rgb*=mix(vec3(.85,.95,.8),vec3(1.05,1.,.85),vK);', TF = 'diffuseColor.rgb*=vec3(.5,.68,.45)*mix(.8,1.05,vK);'
+  const TB = `{ float fl=smoothstep(.04,.16,diffuseColor.r-diffuseColor.g*1.3), L=dot(diffuseColor.rgb,vec3(.6,.3,.1));
     vec3 c=vK<.55?vec3(.78,.06,.42):vK<.8?vec3(.9,.36,.1):vec3(.85,.05,.08);
-    diffuseColor.rgb=mix(diffuseColor.rgb,c*L*2.4,fl); }`)
+    diffuseColor.rgb=mix(diffuseColor.rgb,c*L*2.4,fl); }`
+  const bloomFar = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), {
+    key: 'tkbloom' + fadeKey(FF), vertPars: 'varying float vK;' + FADE_V, vertPre: FADE_PRE + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;' + FADE_V,
+    color: fadeFrag(FF) + `{ float f=smoothstep(.5,.68,vn(vWP.xz*3.3+vWP.y*2.7)*.75+vn(vWP.xz*11.+vWP.y*9.)*.35+.1*vK)*.85;
+      vec3 fl=vK<.55?vec3(.40,.03,.16):vK<.8?vec3(.48,.13,.05):vec3(.45,.03,.03);
+      diffuseColor.rgb=mix(vec3(.094,.193,.037)*mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.7+.6*vn(vWP.xz*2.6)),fl*(.7+.5*vn(vWP.xz*9.)),f); }`,
+  })
+  type Mats = [THREE.Material, THREE.Material, THREE.Material]
+  const kinds: Record<'hedge' | 'flower' | 'fukugi', Mats> = {
+    hedge: [leafMaterial('tkshrub', TS, 0.62, NF), leafMaterial('tkshrub', TS, 0.62, MF), farLeafMaterial('tkhedge', TS, FF)],
+    flower: [leafMaterial('tkbloomleaf', TB, 0.62, NF), leafMaterial('tkbloomleaf', TB, 0.62, MF), bloomFar],
+    fukugi: [leafMaterial('tkfkleaf', TF, 0.66, NF), leafMaterial('tkfkleaf', TF, 0.66, MF), farLeafMaterial('tkfukugi', TF, FF)],
+  }
   const bark = barkMaterial(0xc8bfb0)
   // フクギは縦横同じ倍率で（高さ 4〜8 m）。幹には当たり判定
   const trees = fukugi.map(m => {
@@ -145,8 +146,16 @@ function makeWalls() {
     addCollider(p.x, p.z, 0.5 * k, 0.5 * k)
     return new THREE.Matrix4().compose(p, q, new THREE.Vector3(k, k, k))
   })
-  for (const [ms, P, near, far, rw] of [[hedge, shrubModel('small'), shrubLeaf, green, 30], [flower, shrubModel('flower', 1), bloomLeaf, bloomFar, 30], [trees, fukugiModel(), fkLeaf, fkFar, 90]] as const) {
-    add(P.near, near, ms, 55, true); add(P.mid, near, ms, 200, true, 55); add(P.far, far, ms, 1500, false, 200); add(P.wood, bark, ms, rw, true)
+  // 南東の林の木（市街の林と同じ 3 種の樹形）。遠景は樹冠のかたまりをなぞった粗い球。幹に当たり判定
+  const forms = treeModels(), flN = leafMaterial('foliage', '', 0.62, NF), flM = leafMaterial('foliage', '', 0.62, MF), fb = barkMaterial(), fFar = farLeafMaterial('tkforest', '', FF)
+  forms.forEach((f, i) => {
+    const ms = forest[i]!
+    for (const m of ms) addCollider(m.elements[12]!, m.elements[14]!, 0.6, 0.6)
+    add(f.near, flN, ms, 64, true); add(f.wood, fb, ms, 64, true); add(f.mid, flM, ms, 185, true, 36); add(f.woodFar, fb, ms, 185, true, 64); add(f.lo, fFar, ms, 320, false, 125); add(f.lo0, fFar, ms, 1500, false, 320)
+  })
+  // 低木は 450 m より先は見えないので描かない
+  for (const [ms, P, [near, mid, far], rw, rf] of [[hedge, shrubModel('small'), kinds.hedge, 30, 450], [flower, shrubModel('flower', 1), kinds.flower, 30, 450], [trees, fukugiModel(), kinds.fukugi, 90, 1200]] as const) {
+    add(P.near, near, ms, 64, true); add(P.mid, mid, ms, 185, true, 36); add(P.far, far, ms, rf, false, 125); add(P.wood, bark, ms, rw, true)
   }
   return g
 }
@@ -528,24 +537,53 @@ function makePool() {
 const AIYARU = { x: 5797, z: -1935 }
 const SE = { x0: 5600, x1: 6420, z0: -2260, z1: -1440 } // 防潮林を作る範囲（南東の細かい標高の内側）
 
-/** 防潮林: 海岸から 5〜55 m の帯に、低木と木を密に植える（道と客室の庭は空ける） */
-function aiyaruForest(r: () => number, hedge: THREE.Matrix4[], fukugi: THREE.Matrix4[]) {
-  for (let z = SE.z0; z < SE.z1; z += 3.4) for (let x = SE.x0; x < SE.x1; x += 3.4) {
+/** 南東の林: 星のや竹富島のまわりからアイヤル浜まで、陸はほとんど深い林に覆われている。
+ *  海岸から 7〜55 m は防潮林（低木と木を密に）、その奥は高さ 5〜9 m の木が枝を重ね、下を低木が埋める。
+ *  集落の側からアイヤル浜へ向かう道も、両側 30 m ほどは林の中を通る。道と客室の庭は空ける */
+const FOREST = { x0: 5600, x1: 6800, z0: -2260, z1: -1200 }
+const inForest = (x: number, z: number) => {
+  if (x < FOREST.x0 || x > FOREST.x1 || z < FOREST.z0 || z > FOREST.z1 || inTkVillage(x, z) > 0.05) return false
+  if (x < SE.x1 && z < SE.z1) return true
+  const q = nearestRoad(x, z, 30, 6)
+  return !!q && q.gap < 30
+}
+function aiyaruForest(r: () => number, hedge: THREE.Matrix4[], fukugi: THREE.Matrix4[], forest: THREE.Matrix4[][]) {
+  // 木
+  for (let z = FOREST.z0; z < FOREST.z1; z += 4.6) for (let x = FOREST.x0; x < FOREST.x1; x += 4.6) {
+    const px = x + (r() - 0.5) * 4, pz = z + (r() - 0.5) * 4, d = coast(px, pz)
+    if (d < 13 || !inForest(px, pz)) continue
+    // 道や海岸から見える縁は密に、奥は大きめの木をまばらに（上からは樹冠がつながって見える）
+    const g = roadGap(px, pz)
+    if (r() > 0.8) continue
+    if (g < 1.6 || blocked(px, pz, 1.2) || nearVilla(px, pz, 7) || inHoshinoyaSite(px, pz)) continue
+    const k = (0.75 + r() * 0.55) * Math.min(1, 0.6 + d / 60), y = height(px, pz)
+    const m = M4(px, y - 0.1, pz, k, k * (0.85 + r() * 0.35), k, r() * 6.28)
+    // 同じ種類が寄り集まる。ところどころフクギ
+    const v = vnoise(px * 0.02 + 9, pz * 0.02 + 9)
+    if (v > 0.68 && r() < 0.5) fukugi.push(M4(px, y - 0.2, pz, 1, 4.3 * k * 1.1, 1, r() * 6.28))
+    else forest[Math.floor(v * 2.2 + r() * 0.9) % 3]!.push(m)
+  }
+  // 低木: 海岸の防潮林と道の縁は密に、林の中はまばらに
+  for (let z = FOREST.z0; z < FOREST.z1; z += 3.4) for (let x = FOREST.x0; x < FOREST.x1; x += 3.4) {
     const px = x + (r() - 0.5) * 3, pz = z + (r() - 0.5) * 3, d = coast(px, pz)
-    if (d < 7 || d > 55 || r() > 0.85 - d * 0.006) continue
-    if (roadGap(px, pz) < 1.2 || blocked(px, pz, 1) || nearVilla(px, pz)) continue
+    if (d < 7 || !inForest(px, pz)) continue
+    const g = roadGap(px, pz), edge = d < 55 || g < 6
+    if (r() > (edge ? 0.85 - Math.min(d, 55) * 0.004 : 0.4)) continue
+    if (g < 1.2 || blocked(px, pz, 1) || nearVilla(px, pz) || inHoshinoyaSite(px, pz)) continue
     const y = height(px, pz)
-    if (d > 16 && r() < 0.2) fukugi.push(M4(px, y - 0.2, pz, 1.4 + r() * 0.8, 3 + r() * 2.5, 1.4 + r() * 0.8, r() * 6.28))
-    else hedge.push(M4(px, y - 0.3, pz, 1.3 + r() * 0.9, 1.0 + r() * 0.9 + d * 0.02, 1.3 + r() * 0.9, r() * 6.28))
+    if (d < 55 && d > 16 && r() < 0.2) fukugi.push(M4(px, y - 0.2, pz, 1.4 + r() * 0.8, 3 + r() * 2.5, 1.4 + r() * 0.8, r() * 6.28))
+    else hedge.push(M4(px, y - 0.3, pz, 1.3 + r() * 0.9, 1.0 + r() * 0.9 + Math.min(d, 55) * 0.02, 1.3 + r() * 0.9, r() * 6.28))
   }
 }
+/** 星のや竹富島の客室の並ぶ内側（庭木は hoshinoyaGreen が植える） */
+const inHoshinoyaSite = (x: number, z: number) => HOSHINOYA.some(([vx, vz]) => Math.hypot(x - vx!, z - vz!) < 16)
 const nearVilla = (x: number, z: number, m = 4) => HOSHINOYA.some(([vx, vz, w, d, ry]) => {
   const c = Math.cos(ry!), s = Math.sin(ry!), dx = x - vx!, dz = z - vz!
   return Math.abs(dx * c - dz * s) < w! / 2 + m && Math.abs(dx * s + dz * c) < d! / 2 + m
 }) || (Math.abs(x - 6125) < 35 && Math.abs(z + 1763) < 22) // プール
 
 /** アダン（タコノキ）: 斜めの幹と支柱根、先に細長い葉が放射状に垂れる */
-function adanGeometry() {
+function adanGeometry(n = 64, N = 8) {
   const trunk: THREE.BufferGeometry[] = [], leaf: THREE.BufferGeometry[] = []
   const lean = 0.35
   trunk.push(new THREE.CylinderGeometry(0.09, 0.13, 2.4, 6).translate(0, 1.2, 0).rotateZ(lean))
@@ -553,8 +591,8 @@ function adanGeometry() {
   const top = new THREE.Vector3(0, 2.4, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), lean)
   // 葉: 細長い帯（長さ 1.2〜1.9 m、幅 8 cm ほど）が螺旋に付き、斜め上へ伸びて先が弓なりに垂れる。中央の葉脈で V 字に折れる
   const q = rng(77), pos: number[] = []
-  for (let k = 0; k < 64; k++) {
-    const a = k * 2.39996 + q() * 0.3, up = 0.15 + q() * 1.15, L = 1.2 + q() * 0.7, W = 0.075 + q() * 0.03, bend = 1.3 + q() * 1.2, N = 8
+  for (let k = 0; k < n; k++) {
+    const a = k * 2.39996 + q() * 0.3, up = 0.15 + q() * 1.15, L = 1.2 + q() * 0.7, W = (0.075 + q() * 0.03) * Math.sqrt(64 / n), bend = 1.3 + q() * 1.2
     const ca = Math.cos(a), sa = Math.sin(a), rows: THREE.Vector3[][] = []
     for (let i = 0; i <= N; i++) {
       const t = i / N, d = L * t, w = W * Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.95)) * (1 - 0.3 * t)
@@ -574,8 +612,49 @@ function adanGeometry() {
   lg.computeVertexNormals()
   leaf.push(lg)
   const m = (l: THREE.BufferGeometry[]) => mergeGeometries(l.map(q => { const t = q.index ? q.toNonIndexed() : q; t.deleteAttribute('uv'); return t }))
-  return { trunk: m(trunk), leaf: m(leaf) }
+  return { trunk: m(trunk), leaf: m(leaf), fruit: adanFruit(top) }
 }
+
+/** アダンの実: 樹冠の下に垂れるパイナップルのような集合果（長さ 20 cm ほど）。六角の面をもつ小果が数十個寄り集まり、
+ *  一つ一つの先は焦げ茶にくぼむ。aF.x は小果の中心からの距離（先の色）、aF.y は小果ごとの熟し具合のゆらぎ（負なら柄） */
+function adanFruit(top: THREE.Vector3) {
+  const r = rng(91), parts: THREE.BufferGeometry[] = []
+  const c = new THREE.Vector3(top.x + 0.3, top.y - 0.4, top.z + 0.12), R = new THREE.Vector3(0.1, 0.13, 0.1)
+  const tag = (g: THREE.BufferGeometry, f: (y: number, rad: number) => number, k: number) => {
+    const p = g.attributes.position!, a: number[] = []
+    for (let i = 0; i < p.count; i++) a.push(f(p.getY(i), Math.hypot(p.getX(i), p.getZ(i))), k)
+    g.setAttribute('aF', new THREE.Float32BufferAttribute(a, 2))
+    return g
+  }
+  const n = 58, up = new THREE.Vector3(0, 1, 0)
+  for (let k = 0; k < n; k++) {
+    // 楕円体の面に均等に並べ、外向きに立てる（根元と先は小さく）
+    const y = 1 - (2 * (k + 0.5)) / n, a = k * 2.39996, s = Math.sqrt(1 - y * y)
+    const d = new THREE.Vector3(Math.cos(a) * s, y, Math.sin(a) * s), nrm = new THREE.Vector3(d.x / R.x, d.y / R.y, d.z / R.z).normalize()
+    const w = 0.03 * (0.75 + 0.25 * s), h = 0.055
+    const g = tag(new THREE.CylinderGeometry(w * 0.92, w * 0.55, h, 6, 1), (py, rad) => (py > h / 2 - 1e-4 ? Math.min(1, rad / w) : 1), r())
+    g.rotateY(r() * 1.05).translate(0, -h / 2 + 0.012, 0)
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, nrm)).translate(c.x + d.x * R.x, c.y + d.y * R.y, c.z + d.z * R.z)
+    parts.push(g.toNonIndexed())
+  }
+  parts.push(tag(new THREE.SphereGeometry(1, 10, 8).scale(R.x * 0.92, R.y * 0.92, R.z * 0.92).translate(c.x, c.y, c.z), () => 0.6, 0.5).toNonIndexed()) // 芯（小果の隙間を埋める）
+  parts.push(tag(new THREE.CylinderGeometry(0.014, 0.018, 0.42, 5).rotateZ(0.6).translate(c.x - 0.13, c.y + R.y + 0.16, c.z), () => 1, -1).toNonIndexed()) // 柄
+  for (const g of parts) g.deleteAttribute('uv')
+  const g = mergeGeometries(parts)!
+  g.computeVertexNormals()
+  return g
+}
+/** 実の色: 若い実は緑、熟すと黄から橙・朱になる。熟し具合は木ごとに違い、根元の小果から先に色づく */
+const adanFruitMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, flatShading: true }), {
+  key: 'tkadanf',
+  vertPars: 'attribute vec2 aF; varying vec2 vF; varying float vK; varying float vY;',
+  vertPre: 'vF=aF; vK=fract(instanceMatrix[3].x*.531+instanceMatrix[3].z*.217); vY=position.y;',
+  fragPars: 'varying vec2 vF; varying float vK; varying float vY;',
+  color: `{ float rp=clamp(vK*1.5-.3+(vF.y-.5)*.35,0.,1.);
+    vec3 c=rp<.5?mix(vec3(.16,.26,.06),vec3(.62,.55,.10),rp*2.):mix(vec3(.62,.55,.10),vec3(.80,.24,.04),rp*2.-1.);
+    c=mix(vec3(.10,.06,.03),c,smoothstep(.15,.7,vF.x));
+    diffuseColor.rgb=vF.y<0.?vec3(.20,.22,.09):c; }`,
+})
 
 /** アイヤル浜の小物: 浜際のアダン、打ち上げられたサンゴのかけら、波打ち際のビーチロック */
 function makeAiyaru() {
@@ -596,20 +675,25 @@ function makeAiyaru() {
     }
   }
   const g = new THREE.Group()
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number, shadow = true) => {
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number, shadow = true, r0 = 0) => {
     if (!ms.length) return
     const o = new THREE.InstancedMesh(geo, mat, ms.length)
     ms.forEach((m, i) => o.setMatrixAt(i, m))
     o.castShadow = shadow; o.receiveShadow = true
     o.computeBoundingSphere()
-    cullers.add(o, r1)
+    cullers.add(o, r1, false, r0)
     g.add(o)
   }
-  const ad = adanGeometry()
-  add(ad.trunk, simpleMat(0x6b6256, 0.9, 0, 'tkadant'), adan, 700)
-  add(ad.leaf, patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide }), {
+  // 葉は 90 m より先は枚数と節を減らした形にし、影も落とさない
+  const ad = adanGeometry(), adFar = adanGeometry(26, 3).leaf
+  const adLeaf = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide }), {
     key: 'tkadanl', color: 'diffuseColor.rgb=mix(vec3(.10,.17,.05),vec3(.30,.36,.12),vn(vWP.xz*3.+vWP.y*2.))*(.8+.3*vn(vWP.xz*13.));',
-  }), adan, 700)
+  })
+  add(ad.trunk, simpleMat(0x6b6256, 0.9, 0, 'tkadant'), adan, 600)
+  add(ad.leaf, adLeaf, adan, 90)
+  add(adFar, adLeaf, adan, 600, false, 90)
+  // 実は 6 割ほどの木に下がる
+  add(ad.fruit, adanFruitMaterial(), adan.filter(m => { const e = m.elements; return (((e[12]! * 0.173 + e[14]! * 0.291) % 1) + 1) % 1 < 0.6 }), 220)
   // サンゴのかけら: 白っぽい灰色。濡れた所（低い所）は暗い
   const coral = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true }), {
     key: 'tkcoral', color: 'diffuseColor.rgb=mix(vec3(.40,.38,.34),vec3(.80,.78,.72),vn(vWP.xz*5.))*mix(.55,1.,smoothstep(-.2,.6,vWP.y));',

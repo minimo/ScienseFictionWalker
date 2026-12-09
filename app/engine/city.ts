@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { ISO_6S, patch, type GlowField } from './atmosphere'
 import { cullers } from './lod'
-import { barkMaterial, coconuts, leafMaterial, palmCrown, treeModels } from './plants'
+import { barkMaterial, coconuts, farLeafMaterial, leafMaterial, palmCrown, treeModels } from './plants'
 import { onStrip, roadGap, type Lamp } from './roads'
 import { addCollider, airfield, LIGHTHOUSE, blocked, coast, DOCK, DOCKS, height, inBusYard, LAMP, NO_TREES, PALM_SPOTS, PIER, QUAY, quaySouth, rng, shore, shoreSlope, STREET_Y, TOWN, vnoise } from './world'
 
@@ -101,19 +101,15 @@ export function makeTrees(spots: { x: number; z: number; r: number; n: number }[
     sets[Math.floor(vnoise(x * 0.02 + 9, z * 0.02 + 9) * 2.2 + r() * 0.9) % 3]!.push(m) // 同じ種類が寄り集まる
     if (q < 160) addCollider(x, z, 0.7, 0.7)
   }
-  const leaf = leafMaterial(), bark = barkMaterial(), far = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), {
-    key: 'canopy2',
-    vertPars: 'varying float vK;', vertPre: 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);',
-    fragPars: 'varying float vK;',
-    color: 'diffuseColor.rgb=mix(vec3(.034,.058,.018),vec3(.072,.092,.032),vK)*(.35+1.3*vn(vWP.xz*3.1+vWP.y*2.7))*(.6+.8*vn(vWP.xz*.9+vWP.y));',
-  })
+  // 近景・中景・遠景の境は、前後の距離で画素を混ぜて少しずつ入れ替える
+  const leaf = leafMaterial('foliage', '', 0.62, { out: [40, 70] }), leafMid = leafMaterial('foliage', '', 0.62, { in: [40, 70], out: [180, 240] }), bark = barkMaterial(), far = farLeafMaterial('canopy2', '', { in: [180, 240] })
   forms.forEach((f, i) => {
     const ms = sets[i]!
     if (!ms.length) return
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, r0: number, r1: number, cast: boolean) => { const o = instanced(geo, mat, ms, cast); o.receiveShadow = true; cullers.add(o, r1, false, r0); g.add(o) }
-    add(f.near, leaf, 0, 55, true); add(f.wood, bark, 0, 75, true)
-    add(f.mid, leaf, 55, 210, true); add(f.woodFar, bark, 75, 300, false)
-    add(f.far, far, 210, 1300, false)
+    add(f.near, leaf, 0, 70, true); add(f.wood, bark, 0, 75, true)
+    add(f.mid, leafMid, 40, 240, true); add(f.woodFar, bark, 75, 300, false)
+    add(f.far, far, 180, 1300, false)
   })
   return g
 }

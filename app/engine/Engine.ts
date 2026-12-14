@@ -164,6 +164,9 @@ export class Engine {
   private tYaw = 0; private tPitch = 0; private tFov = 55
   private vel = new THREE.Vector3(); private vy = 0; private bob = 0; private stepAcc = 0
   private keys = new Set<string>()
+  /** 操作パネルのボタンで押されているキー（キーボードの押下とは別に持ち、どちらかが押されていれば押下とみなす） */
+  private pad = new Set<string>()
+  private held(c: string) { return this.keys.has(c) || this.pad.has(c) }
   private pmrem!: THREE.PMREMGenerator
   private envScene = new THREE.Scene()
   private envRT?: THREE.WebGLRenderTarget
@@ -182,7 +185,7 @@ export class Engine {
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number; speed: number }) => void = () => {}
+  onState: (s: { fleet: { name: string; status: string; ready: boolean; near: boolean; aboard: boolean }[]; muted: boolean; cine: boolean; presetKey: string; flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number; speed: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -352,6 +355,24 @@ export class Engine {
     f.start()
     this.say(`${f.ship.name} が出航します`)
   }
+  /** 操作パネルから、どの船でも選んで出航させる（停泊中の船だけ） */
+  departShip(i: number) {
+    if (this.lift) return
+    const f = this.fleet.flights[i]
+    if (!f || f.phase !== 'dock') return
+    f.start()
+    this.say(`${f.ship.name} が出航します`)
+    this.emit()
+  }
+  /** 出航できる船の一覧と、それぞれの今の状態 */
+  private fleetState() {
+    const next = this.nextTrip()
+    return this.fleet.flights.map(f => {
+      const s = Math.max(0, Math.round(f.left))
+      const status = f.phase === 'dock' ? '停泊中' : f.phase === 'out' ? f.label() : `${f.label()}　帰港まで ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+      return { name: f.ship.name, status, ready: f.phase === 'dock', near: f === next, aboard: f.ship === this.ship }
+    })
+  }
   /** 高度に合わせて、描画距離・環境光・周回中の地表の位置を変える */
   private setSpace() {
     const y = this.cam.position.y, k = THREE.MathUtils.smoothstep(y, 18000, 75000)
@@ -487,7 +508,7 @@ export class Engine {
     }
     g ??= ground(p.x, p.z)
     const y = g ? g.y : p.y
-    if (this.keys.has('Space') && p.y <= y + 0.05) this.vy = 4.2
+    if (this.held('Space') && p.y <= y + 0.05) this.vy = 4.2
     this.vy -= 12 * dt
     p.y += this.vy * dt
     if (p.y <= y || (this.vy <= 0 && p.y - y < 0.5)) { p.y = y; this.vy = 0 }
@@ -794,6 +815,23 @@ export class Engine {
     this.yaw = this.tYaw += this.tram.train.rotation.y
   }
 
+  /** T: 次の時間帯へ */
+  nextTime() { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
+  /** 時間帯の一覧（操作パネル用） */
+  presets() { return Object.entries(PRESETS).map(([key, p]) => ({ key, name: p.name })) }
+  readonly speeds = SPEEDS
+  /** X: 早送りの倍率を次へ */
+  nextSpeed() { this.setSpeed(SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length]!) }
+  setSpeed(n: number) {
+    if (!SPEEDS.includes(n) || n === this.speed) return
+    this.speed = n
+    this.say(n === 1 ? '等速に戻しました' : `${n} 倍速で早送りします`)
+  }
+  /** 操作パネルのボタンでキーを押し続ける / 離す */
+  hold(code: string, down: boolean) { if (down) this.pad.add(code); else this.pad.delete(code) }
+  /** 操作パネルの切り替えボタン（走る・高速など）が押しっぱなしか */
+  holding(code: string) { return this.pad.has(code) }
+
   private bind() {
     const on = (t: EventTarget, e: string, f: (ev: never) => void) => { t.addEventListener(e, f as EventListener); this.off.push(() => t.removeEventListener(e, f as EventListener)) }
     const dom = this.r.domElement
@@ -805,17 +843,17 @@ export class Engine {
       this.keys.add(e.code)
       const n = /^Digit([0-9])$/.exec(e.code)
       if (n) this.go((+n[1]! + 9) % 10)
-      if (e.code === 'KeyT') { const k = Object.keys(PRESETS); this.setTime(k[(k.indexOf(this.preset) + 1) % k.length]!) }
+      if (e.code === 'KeyT') this.nextTime()
       if (e.code === 'KeyE') this.use()
       if (e.code === 'KeyF') this.toggleFly()
       if (e.code === 'KeyR') this.depart()
       if (e.code === 'KeyL') this.toLounge()
       if (e.code === 'KeyC') this.cine = !this.cine
       if (e.code === 'KeyM') this.audio.toggle()
-      if (e.code === 'KeyX') { this.speed = SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length]!; this.say(this.speed === 1 ? '等速に戻しました' : `${this.speed} 倍速で早送りします`) }
+      if (e.code === 'KeyX') this.nextSpeed()
     })
     on(window, 'keyup', (e: KeyboardEvent) => this.keys.delete(e.code))
-    on(window, 'blur', () => this.keys.clear())
+    on(window, 'blur', () => { this.keys.clear(); this.pad.clear() })
     let drag = false
     on(dom, 'pointerdown', () => { drag = true; this.audio.start(); try { (dom.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {}) } catch { /* ドラッグ操作で代替 */ } })
     on(window, 'pointerup', () => { drag = false })
@@ -846,7 +884,7 @@ export class Engine {
   }
 
   private move(dt: number) {
-    const k = this.keys, has = (...a: string[]) => a.some(c => k.has(c))
+    const k = { has: (c: string) => this.held(c) }, has = (...a: string[]) => a.some(c => k.has(c))
     const f = +has('KeyW', 'ArrowUp') - +has('KeyS', 'ArrowDown'), st = +has('KeyD', 'ArrowRight') - +has('KeyA', 'ArrowLeft')
     const run = has('ShiftLeft', 'ShiftRight')
     const len = Math.hypot(f, st) || 1
@@ -1099,7 +1137,7 @@ export class Engine {
     return `${on.ship.name}　${on.label()}${eta}`
   }
   private emit() {
-    this.onState({ trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop, speed: this.speed })
+    this.onState({ fleet: this.fleetState(), muted: this.audio.muted, cine: this.cine, presetKey: this.preset, trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop, speed: this.speed })
   }
   start() {
     this.last = performance.now()

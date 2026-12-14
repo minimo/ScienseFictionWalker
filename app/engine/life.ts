@@ -7,7 +7,8 @@ import { cullers } from './lod'
 import { Crowd, lookOf, seedOf } from './people'
 import { Humans, type Person } from './humans'
 import { Mover, parkingSpots } from './roads'
-import { CROWD, PARKED, PIER, STATIONS, TOWN, TRAM, addCollider, blocked, height, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
+import { BLVD, BLVD_LINE, CROWD, LINE, PARKED, PIER, STATIONS, TRAM, addCollider, blocked, blvdAt, height, lineAt, lineY, quaySouth, rng, shore, shoreSlope, walkHeight } from './world'
+import { roadGap } from './roads'
 
 
 /**
@@ -19,6 +20,8 @@ interface Stroll { lead?: number; side?: number; stop?: number; next?: number; d
 const PAUSE_R = 36
 
 export class Life {
+  /** 海岸通りの車線の中心（市街での海岸線からの距離）。0–2 が海側 */
+  static LANES = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
   group = new THREE.Group()
   glow = new GlowField()
   private walkers: ({ x: number; off: number; v: number; s: number; pier?: boolean } & Stroll)[] = []
@@ -37,10 +40,9 @@ export class Life {
   /** 走る車ごとの車種と、その車種の中での番号 */
   private kinds: { t: number; i: number }[] = []
   private cc: ReturnType<typeof cullers.add>[][] = []
-  private cars: { s: number; v: number; lane: number; k: number }[] = []
+  /** 海岸通りを走る車: 西の端からの道のり r、速さ、車線、いまの横の位置（車線を移るときに滑らかに寄せる） */
+  private cars: { r: number; v: number; lane: number; o: number }[] = []
   private head0 = 0
-  private static X0 = TOWN.sx0 + 10
-  private static X1 = TOWN.sx1 - 10
 
   constructor(view: { x: number; z: number }) {
     const r = rng(31)
@@ -108,8 +110,11 @@ export class Life {
 
     // 車
     const n0 = 120, n = n0 + this.street.length
+    // 多くは市街の区間（浜崎の先から真栄里の先まで）に、残りは空港までの区間に
+    const B = BLVD_LINE, town0 = B.find(p => !p.net)!.r, town1 = B.findLast(p => !p.net)!.r, end = B[B.length - 1]!.r
     for (let i = 0; i < n0; i++) {
-      this.cars.push({ s: Life.X1 - Math.pow(r(), 1.3) * (Life.X1 - Life.X0), v: 17 + r() * 6, lane: Math.floor(r() * 6), k: r() })
+      const lane = Math.floor(r() * 6), rr = i % 5 ? town1 - Math.pow(r(), 1.3) * (town1 - town0) : town1 + r() * (end - town1)
+      this.cars.push({ r: rr, v: 17 + r() * 6, lane, o: Life.LANES[lane]! - BLVD.d })
     }
     this.buildCars(n)
     this.head0 = this.glow.pos.length / 3
@@ -232,7 +237,6 @@ export class Life {
       this.walk.set(i, m.compose(p, q.setFromAxisAngle(up, b.a), sc.set(b.s, b.s, b.s)))
     })
 
-    const D = [16.9, 20.8, 24.6, 29, 33.2, 37.4]
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute
     const put = (i: number, x: number, y: number, z: number, a: number) => {
       m.compose(p.set(x, y, z), q.setFromAxisAngle(up, a), sc.set(1, 1, 1))
@@ -245,12 +249,16 @@ export class Life {
         gp.setXYZ(b + 2 + s, x - fx * hl + fz * o, y + dim + (c.tl[2] + c.tl[3]) / 2, z - fz * hl - fx * o)
       }
     }
+    const end = BLVD_LINE[BLVD_LINE.length - 1]!.r
     this.cars.forEach((c, i) => {
-      // 道路の端では折り返して対向車線へ入る
-      if (c.s < Life.X0 || c.s > Life.X1) { c.lane = 5 - c.lane; c.s = Math.min(Life.X1, Math.max(Life.X0, c.s)) }
-      const dir = c.lane < 3 ? 1 : -1, sl = shoreSlope(c.s) // 左側通行: 海側の車線は西行き
-      c.s += (dir * c.v * dt) / Math.sqrt(1 + sl * sl)
-      put(i, c.s, 4, shore(c.s) + D[c.lane]!, (dir > 0 ? Math.PI / 2 : -Math.PI / 2) - Math.atan(sl))
+      // 道路の両端（交差点）では U ターンして対向車線へ入る
+      if (c.r < 3 || c.r > end - 3) { c.lane = 5 - c.lane; c.r = Math.min(end - 3, Math.max(3, c.r)) }
+      const dir = c.lane < 3 ? -1 : 1 // 左側通行: 海側の車線は西（浜崎）行き
+      c.r += dir * c.v * dt
+      const o = c.o, want = Life.LANES[c.lane]! - BLVD.d
+      c.o += (want - o) * (1 - Math.exp(-dt * 1.2))
+      const b = blvdAt(c.r), x = b.x + b.mx * c.o, z = b.z + b.mz * c.o, side = dt > 0 ? (c.o - o) / dt : 0
+      put(i, x, height(x, z) + 0.02, z, Math.atan2(b.tx * dir * c.v + b.mx * side, b.tz * dir * c.v + b.mz * side))
     })
     const hold = holdCars(t, this.street)
     this.street.forEach((c, i) => { c.step(dt * (hold.get(c) ?? 1)); put(this.cars.length + i, c.x, height(c.x, c.z) + 0.02, c.z, c.a) })
@@ -262,21 +270,23 @@ export class Life {
 export class Tram {
   group = new THREE.Group()
   train = new THREE.Group()
-  x = 300
-  /** 進む向き: +1 = 西（浜崎）へ、-1 = 東（真栄里）へ */
-  dir = 1
-  /** 終点で停車している残り秒 */
+  /** 編成の中心の道のり（線路の西の端が 0、空港へ向かって増える） */
+  s = 0
+  /** 進む向き（停車中は次に発車する向き）: +1 = 空港へ、-1 = 浜崎へ */
+  dir: 1 | -1 = -1
+  /** 停車している駅、または最後に発車した駅と、次に止まる駅（STATIONS の添字） */
+  private from = 1
+  private next = 0
+  /** 駅で停車している残り秒 */
   wait = 0
   static D = TRAM.D
-  static Y = TRAM.Y
   static L = 22
-  /** 走行範囲（両端が駅） */
-  static X0 = TRAM.X0
-  static X1 = TRAM.X1
-  /** 終点での停車時間（秒） */
+  /** 駅での停車時間（秒）: 終点と途中駅 */
   static DWELL = 40
-  /** 最高速度（m/s）と、発車・停車の加減速度（m/s²） */
+  static DWELL_MID = 25
+  /** 最高速度（m/s）: 市街の区間と、真栄里から空港までの区間。発車・停車の加減速度（m/s²） */
   static V = 17
+  static V_AIRPORT = 25
   static ACC = 0.9
   /** 車体の幅と、車両の中心の間隔 */
   static W = 3
@@ -309,13 +319,17 @@ export class Tram {
     const r = rng(12)
     const unit = new THREE.BoxGeometry(1, 1, 1)
     const deck: THREE.Matrix4[] = [], pil: THREE.Matrix4[] = [], mast: THREE.Matrix4[] = []
-    const b0 = TOWN.sx0 + 10
-    for (let x = b0; x < TOWN.sx1 - 12; x += 12) {
-      const a = -Math.atan(shoreSlope(x + 6)), L = 12.1 / Math.cos(a), z = shore(x + 6) + Tram.D
-      deck.push(M4(x + 6, Tram.Y - 0.75, z, L, 0.9, 5, a), M4(x + 6, Tram.Y - 0.2, z - 0.75, L, 0.18, 0.14, a), M4(x + 6, Tram.Y - 0.2, z + 0.75, L, 0.18, 0.14, a))
-      if ((x - b0) % 36 === 0) pil.push(M4(x, 8.8, shore(x) + Tram.D, 1.3, 10.6, 1.6, a), M4(x, 13.6, shore(x) + Tram.D, 1.3, 1, 5, a))
-      if ((x - b0) % 48 === 0) mast.push(M4(x, Tram.Y + 2.4, shore(x) + Tram.D - 2.6, 0.2, 6, 0.2), M4(x, Tram.Y + 5.2, shore(x) + Tram.D - 1.2, 0.12, 0.12, 3))
+    // 高架橋: 12 m ごとの桁、36 m ごとの橋脚（道を塞ぐ所には立てない）、48 m ごとの架線柱
+    for (let k = 0, s0 = 0; s0 < LINE.len - 0.5; k++, s0 += 12) {
+      const l = Math.min(12, LINE.len - s0), c = lineAt(s0 + l / 2), a = Math.atan2(c.tz, -c.tx), y = lineY(s0 + l / 2)
+      const tilt = Math.atan2(lineY(s0) - lineY(s0 + l), l), nx = c.tz, nz = -c.tx
+      deck.push(M4(c.x, y - 0.75, c.z, l + 0.1, 0.9, 5, a, 0, tilt), M4(c.x - nx * 0.75, y - 0.2, c.z - nz * 0.75, l + 0.1, 0.18, 0.14, a, 0, tilt), M4(c.x + nx * 0.75, y - 0.2, c.z + nz * 0.75, l + 0.1, 0.18, 0.14, a, 0, tilt))
+      const p = lineAt(s0), py = lineY(s0), pa = Math.atan2(p.tz, -p.tx), g = height(p.x, p.z) - 0.5
+      if (k % 3 === 0 && (s0 < LINE.sJ || roadGap(p.x, p.z) > 0.8)) pil.push(M4(p.x, (g + py - 1.2) / 2, p.z, 1.3, py - 1.2 - g, 1.6, pa), M4(p.x, py - 1.4, p.z, 1.3, 1, 5, pa))
+      if (k % 4 === 0) mast.push(M4(p.x - p.tz * 2.6, py + 2.4, p.z + p.tx * 2.6, 0.2, 6, 0.2), M4(p.x - p.tz * 1.2, py + 5.2, p.z + p.tx * 1.2, 0.12, 0.12, 3, pa))
     }
+    // 線路の両端の車止め
+    for (const s0 of [1, LINE.len - 1]) { const p = lineAt(s0); deck.push(M4(p.x, lineY(s0) + 0.5, p.z, 0.6, 1.1, 3.2, Math.atan2(p.tz, -p.tx))) }
     this.group.add(instanced(unit, simpleMat(0x4c4a47, 0.9), deck, true), instanced(unit, simpleMat(0x55524d, 0.9), pil, true), instanced(unit, simpleMat(0x1d2023, 0.5, 0.6), mast, true))
 
     // 車両（車内込み）: 3 両編成。各車の両側に両開きの引き戸が 3 か所。駅では北（ホーム）側の扉が開く
@@ -433,12 +447,21 @@ export class Tram {
     }
     for (const e of [-1, 1]) { const o = new THREE.Mesh(unit, glowMat(e > 0 ? 0xfff0dc : 0xff3018, 8)); o.position.set(e * (1.5 * L + 1), 0.6, 0); o.scale.set(0.05, 0.1, 2); t.add(o) }
     this.group.add(t)
-    this.update(0)
+    this.place(300)
   }
   /** 停車している駅の番号（STATIONS の添字）。走行中は -1 */
-  get at(): number { return this.wait > 0 ? (this.dir > 0 ? 0 : 1) : -1 }
-  /** 向かっている駅の番号 */
-  get bound(): number { return this.dir > 0 ? 0 : 1 }
+  get at(): number { return this.wait > 0 ? this.from : -1 }
+  /** 向かっている駅の番号（停車中は次に止まる駅） */
+  get bound(): number { return this.at >= 0 ? this.from + this.dir : this.next }
+  /** 行き先（向かっている終点） */
+  get toward(): number { return this.dir > 0 ? STATIONS.length - 1 : 0 }
+  /** 駅 i を次に発車するときの行き先 */
+  dest(i: number): number {
+    if (i === 0) return STATIONS.length - 1
+    if (i === STATIONS.length - 1) return 0
+    const d = this.at === i || (STATIONS[i]!.s - this.s) * this.dir > 0 ? this.dir : -this.dir
+    return d > 0 ? STATIONS.length - 1 : 0
+  }
   /** 扉が乗り降りできるほど開いているか */
   get open() { return this.at >= 0 && this.door > 0.92 }
   /** 扉が閉まりかけているか（閉まる前の予告から閉まりきるまで） */
@@ -450,46 +473,67 @@ export class Tram {
     for (const d of Tram.DOORS) if (Math.abs(cx + d - x) < Math.abs(best - x)) best = cx + d
     return { x: best, cx }
   }
+  /** 駅 a と b の間の最高速度 */
+  private static vmax(a: number, b: number) { return Math.max(a, b) === STATIONS.length - 1 ? Tram.V_AIRPORT : Tram.V }
+  private static dwell(i: number) { return i === 0 || i === STATIONS.length - 1 ? Tram.DWELL : Tram.DWELL_MID }
   /** 駅 i に次に着くまでのおよその秒数（停車中なら 0） */
   eta(i: number) {
     if (this.at === i) return 0
-    const S = STATIONS[i]!, run = (d: number) => d / (Tram.V * 0.92) + Tram.V / Tram.ACC
-    const there = Math.abs(S.x - this.x)
-    return this.bound === i ? run(there) : this.wait + run(Math.abs(STATIONS[1 - i]!.x - this.x)) + Tram.DWELL + run(Math.abs(STATIONS[0]!.x - STATIONS[1]!.x))
+    const run = (d: number, v: number) => d / (v * 0.92) + v / Tram.ACC
+    let t = 0, pos = this.s, dir = this.dir, from = this.from, next = this.next
+    if (this.at >= 0) { t = this.wait; next = from + dir }
+    for (let k = 0; k < 8; k++) {
+      t += run(Math.abs(STATIONS[next]!.s - pos), Tram.vmax(from, next))
+      if (next === i) return t
+      pos = STATIONS[next]!.s
+      if (next === 0 || next === STATIONS.length - 1) dir = dir > 0 ? -1 : 1
+      t += Tram.dwell(next); from = next; next += dir
+    }
+    return t
+  }
+  /** 市街の x の所を、浜崎へ向かって走っているところにする */
+  place(x: number) {
+    this.s = STATIONS[0]!.s + (STATIONS[1]!.s - STATIONS[0]!.s) * Math.min(1, Math.max(0, (x - STATIONS[0]!.cx) / (STATIONS[1]!.cx - STATIONS[0]!.cx)))
+    this.dir = -1; this.from = 1; this.next = 0; this.wait = 0; this.door = 0
+    this.update(0)
   }
   update(dt: number) {
     this.time += dt
     this.chime = null
     if (this.wait > 0) {
-      const was = this.wait
+      const was = this.wait, dwell = Tram.dwell(this.from)
       this.wait -= dt
       // 扉口に人がいる間は閉めない（閉まりかけていれば開け直す）
       if (this.hold && this.wait < Tram.CLOSE_AT + Tram.WARN + 0.5) this.wait = Tram.CLOSE_AT + Tram.WARN + 0.5
-      const e = Tram.DWELL - this.wait, want = e > Tram.OPEN_AT && this.wait > Tram.CLOSE_AT ? 1 : 0
+      const e = dwell - this.wait, want = e > Tram.OPEN_AT && this.wait > Tram.CLOSE_AT ? 1 : 0
       if (want && this.door === 0) this.chime = 'open'
       if (was > Tram.CLOSE_AT + Tram.WARN && this.wait <= Tram.CLOSE_AT + Tram.WARN && this.door > 0) this.chime = 'close'
       // 扉は一定の速さで動き、動き出しと止まり際だけ緩める（位置は smoothstep で付ける）
       this.door = Math.max(0, Math.min(1, this.door + Math.sign(want - this.door) * Math.min(Math.abs(want - this.door), dt / Tram.DOOR_T)))
       if (this.wait <= 0) {
         if (this.door > 0) this.wait = 1e-3 // 閉まりきるまで発車しない
-        else { this.wait = 0; this.dir *= -1 }
+        else { this.wait = 0; this.next = this.from + this.dir }
       }
     } else {
-      // 発車してから加速し、終点の手前で減速して停車位置にぴたりと止まる
-      const end = this.dir > 0 ? Tram.X1 : Tram.X0, start = this.dir > 0 ? Tram.X0 : Tram.X1
-      const ahead = Math.max(0, (end - this.x) * this.dir), behind = Math.abs(this.x - start)
-      const v = Math.min(Tram.V, Math.sqrt(2 * Tram.ACC * ahead) + 0.25, Math.sqrt(2 * Tram.ACC * behind) + 1)
-      const sl = shoreSlope(this.x)
-      this.x += (this.dir * v * dt) / Math.sqrt(1 + sl * sl)
-      if ((this.x - end) * this.dir >= 0) { this.x = end; this.wait = Tram.DWELL }
+      // 発車してから加速し、次の駅の手前で減速して停車位置にぴたりと止まる
+      const end = STATIONS[this.next]!.s, start = STATIONS[this.from]!.s, V = Tram.vmax(this.from, this.next)
+      const ahead = Math.max(0, (end - this.s) * this.dir), behind = Math.abs(this.s - start)
+      const v = Math.min(V, Math.sqrt(2 * Tram.ACC * ahead) + 0.25, Math.sqrt(2 * Tram.ACC * behind) + 1)
+      this.s += this.dir * v * dt
+      if ((this.s - end) * this.dir >= 0) {
+        this.s = end; this.from = this.next; this.wait = Tram.dwell(this.from)
+        if (this.from === 0 || this.from === STATIONS.length - 1) this.dir = this.dir > 0 ? -1 : 1 // 終点で折り返す
+      }
     }
     // 扉の位置とランプ
     const k = this.door * this.door * (3 - 2 * this.door), slide = (Tram.DW / 2) * k
     if (k !== this.shown) { this.shown = k; for (const l of this.leaves) l.m.position.x = l.x + l.e * slide }
     const lit = this.door > 0 && (!this.closing || this.time % 0.8 < 0.45)
     for (const l of this.lamps) l.visible = lit
-    this.train.position.set(this.x, Tram.Y, shore(this.x) + Tram.D)
-    this.train.rotation.y = -Math.atan(shoreSlope(this.x))
+    // 編成は曲線の弦に沿わせる（前後の車端を線路の上に載せる）。勾配では前後の高さの差だけ傾ける
+    const H = 1.5 * Tram.CAR, p = lineAt(this.s), a = lineAt(this.s - H), b = lineAt(this.s + H)
+    this.train.position.set(p.x, lineY(this.s), p.z)
+    this.train.rotation.set(0, Math.atan2(b.z - a.z, a.x - b.x), Math.atan2(lineY(this.s - H) - lineY(this.s + H), 2 * H))
     this.train.updateMatrixWorld(true)
   }
 }
@@ -501,7 +545,7 @@ function screenTex() {
   g.fillStyle = '#0a1a33'; g.fillRect(0, 0, 256, 456)
   g.fillStyle = '#9fc8ff'; g.font = '700 30px "Hiragino Sans",sans-serif'; g.fillText('石垣臨港線', 18, 46)
   g.font = '500 17px "Hiragino Sans",sans-serif'
-  ;['浜崎', '離島ターミナル', '真栄里'].forEach((s, i) => g.fillText(s, 18, 88 + i * 30))
+  ;['浜崎', '離島ターミナル', '真栄里', '石垣空港'].forEach((s, i) => g.fillText(s, 18, 84 + i * 26))
   g.strokeStyle = '#5c9cf0'; g.lineWidth = 3
   g.beginPath(); for (let i = 0; i < 60; i++) { const a = i / 60 * 6.28, q = 62 + 12 * Math.sin(a * 5); g.lineTo(128 + Math.cos(a) * q, 270 + Math.sin(a) * q * 0.9) } g.closePath(); g.stroke()
   g.fillStyle = '#ffbe78'; g.fillRect(18, 380, 150, 10); g.fillStyle = '#4c86d8'; g.fillRect(18, 400, 210, 8); g.fillRect(18, 418, 120, 8)

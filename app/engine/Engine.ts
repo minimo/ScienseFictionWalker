@@ -27,7 +27,7 @@ import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makePortTexture, makeTaketomiTexture, makeTerrain, makeWater, updateGrass } from './terrain'
-import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight } from './world'
+import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight, lineBand } from './world'
 import { Stations } from './station'
 
 /** 影の中心を求める作業用 */
@@ -61,6 +61,8 @@ export const VIEWS: View[] = [
   { name: '星のや竹富島', sub: '石垣に囲まれた客室とプール', x: 6152, z: -1748, yaw: 1.06, pitch: -0.02, fov: 62, preset: 'dusk', extra: true },
   { name: 'アイヤル浜', sub: '竹富島の東の端', x: 5760, z: -1935, yaw: Math.PI / 2, pitch: 0.0, fov: 60, preset: 'golden', extra: true },
   { name: '竹富港', sub: '石垣島からの高速船が着く浮桟橋', x: 6463, z: -131, yaw: 2.15, pitch: 0.02, fov: 64, preset: 'golden', extra: true },
+  // 駅前の広場から、駅舎と高架のホームを見上げる
+  (() => { const S = STATIONS[2]!, c = S.at(95, 100), t = S.at(20, 54); return { name: '石垣空港駅', sub: '高架トラムの終点', x: c.x, z: c.z, yaw: Math.atan2(c.x - t.x, c.z - t.z), pitch: 0.1, fov: 62, preset: 'golden', extra: true } })(),
 ]
 /** 竹富島の中心（地形を細かくし、木を植える） */
 const TAKETOMI = { x: 7100, z: -950 }
@@ -301,7 +303,7 @@ export class Engine {
     this.tFov = this.cam.fov = v.fov
     this.cam.updateProjectionMatrix()
     this.vel.set(0, 0, 0)
-    if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.x = -900; this.tram.update(0) } else if (v.alt) { this.pos.set(v.x, v.alt, v.z); const t = VIEWS[3]!; this.takeoff.set(t.x, walkHeight(t.x, t.z), t.z); this.takeoffShip = null } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
+    if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.place(-900) } else if (v.alt) { this.pos.set(v.x, v.alt, v.z); const t = VIEWS[3]!; this.takeoff.set(t.x, walkHeight(t.x, t.z), t.z); this.takeoffShip = null } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
     this.setTime(v.preset)
   }
   /** 展望室の入口で、決まった向き（なければ船首の方）を向く */
@@ -397,10 +399,11 @@ export class Engine {
   /** ホームで、停車中のトラムの前にいるか */
   nearTram() {
     const st = this.onStation()
-    return !!st && st.kind === 'platform' && this.tram.at === st.i && Math.abs(this.pos.x - this.tram.x) < PLATFORM.len + 1
+    const tp = this.tram.train.position
+    return !!st && st.kind === 'platform' && this.tram.at === st.i && Math.hypot(this.pos.x - tp.x, this.pos.z - tp.z) < PLATFORM.len + 6
   }
   /** 列車に沿った局所座標（x = 編成の前後、z = 北が正） */
-  private tramLocal(p: THREE.Vector3) { return p.clone().setY(TRAM.Y).applyMatrix4(this.tram.train.matrixWorld.clone().invert()) }
+  private tramLocal(p: THREE.Vector3) { return p.clone().setY(this.tram.train.position.y).applyMatrix4(this.tram.train.matrixWorld.clone().invert()) }
   /** 扉口かその前に人がいるか（いる間は扉を閉めない） */
   private inDoorway() {
     const t = this.tram
@@ -667,7 +670,7 @@ export class Engine {
     }
     const st = this.onStation()
     if (st) {
-      const to = STATIONS[1 - st.i]!.name
+      const to = STATIONS[t.dest(st.i)]!.name
       if (t.at !== st.i) return `${to} 行きのトラムは あと約 ${Math.ceil(t.eta(st.i) / 10) * 10} 秒で着きます`
       return t.closing ? `${to} 行き　ドアが閉まります　ご注意ください` : t.open ? `${to} 行き　開いているドアから乗れます　発車まで ${Math.ceil(t.wait)} 秒` : t.door > 0 ? `${to} 行き　ドアが開きます` : `${to} 行きのトラムが到着しました`
     }
@@ -791,9 +794,9 @@ export class Engine {
   /** 停車中の扉口からホームへ降りる（扉口の外へ歩き出たとき） */
   private alight() {
     const tr = this.tram.train, ry = tr.rotation.y, p = this.local.clone().applyMatrix4(tr.matrixWorld)
-    const d = Math.max(PLATFORM.d0 + 0.02, p.z - shore(p.x))
+    const S = STATIONS[this.tram.at]!, q = S.ud(p.x, p.z), w = S.at(q.u, Math.max(PLATFORM.d0 + 0.02, q.d))
     this.inTram = false
-    this.pos.set(p.x, TRAM.Y, shore(p.x) + d); this.vy = 0
+    this.pos.set(w.x, S.y, w.z); this.vy = 0
     this.yaw += ry; this.tYaw += ry; this.vel.applyAxisAngle(UP_Y, ry)
     this.say(`${STATIONS[this.tram.at]!.name}駅で降りました`)
   }
@@ -803,15 +806,16 @@ export class Engine {
     this.inTram = true
     this.local.set(q.x, 0, clamp(q.z, 0.95, Tram.W / 2 + 0.2))
     this.yaw -= ry; this.tYaw -= ry; this.vel.applyAxisAngle(UP_Y, -ry)
-    this.say(`高架トラム ${STATIONS[1 - this.tram.at]!.name} 行きに乗りました`)
+    this.say(`高架トラム ${STATIONS[this.tram.toward]!.name} 行きに乗りました`)
   }
   /** 飛び立つときなど、扉を通らずに車外へ出る（高架の下の地上へ） */
   leaveTram() {
     if (!this.inTram) return
     this.inTram = false
     this.vel.set(0, 0, 0); this.vy = 0
-    const x = clamp(this.tram.x, Tram.X0, Tram.X1)
-    this.pos.set(x, 4, shore(x) + 46)
+    // 高架の海側の真下の地面へ
+    const tr = this.tram.train, ry = tr.rotation.y, x = tr.position.x - Math.sin(ry) * 5, z = tr.position.z - Math.cos(ry) * 5
+    this.pos.set(x, walkHeight(x, z), z)
     this.yaw = this.tYaw += this.tram.train.rotation.y
   }
 
@@ -1097,7 +1101,7 @@ export class Engine {
   }
 
   place() {
-    if (this.inTram) { const t = this.tram; return t.at >= 0 ? `高架トラム 石垣臨港線　${STATIONS[t.at]!.name}駅` : `高架トラム 石垣臨港線　${STATIONS[t.bound]!.name} 行き` }
+    if (this.inTram) { const t = this.tram; return t.at >= 0 ? `高架トラム 石垣臨港線　${STATIONS[t.at]!.name}駅` : `高架トラム 石垣臨港線　${STATIONS[t.toward]!.name} 行き` }
     { const st = this.onStation(); if (st) return st.kind === 'hall' ? `${STATIONS[st.i]!.name}駅 コンコース` : `高架トラム ${STATIONS[st.i]!.name}駅` }
     if (this.ferry !== null) { const b = this.ferries.boats[this.ferry]!, st = b.st, P = TkFerries.PORTS; return st.at >= 0 ? `高速船 ${b.name}　${P[st.at]!.name}` : `高速船 ${b.name}　${P[st.to]!.name} 行き　八重山の海の上` }
     if (this.boat) { const b = this.boat, st = b.state(); return st.at >= 0 ? `連絡艇 はやて　${b.stopName(st.at)}` : `連絡艇 はやて　${b.stopName(1 - st.leg)} 行き　高度 ${Math.round(this.pos.y)} m` }
@@ -1122,6 +1126,7 @@ export class Engine {
     if (inArcade(x, z)) return '市場アーケード'
     if (x > -30 && x < 92 && z > 72 && z < 116) return 'バスターミナル'
     if (inTown(x) && d < TOWN.depth) return d < -5 ? '砂浜' : d < 14 ? '遊歩道' : d < 43 ? '海岸通り' : '石垣市街'
+    { const q = lineBand(x, z); if (q && q.lat > -40 && q.lat < -8) return '海岸通り' }
     if (isDowntown(x, z)) return '石垣市街'
     if (fieldGap(x, z) < 60) return '石垣空港'
     let best = '', m = 2200

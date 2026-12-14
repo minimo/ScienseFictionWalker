@@ -1,12 +1,12 @@
 import * as THREE from 'three'
 import { ROADS } from './roads-data'
-import { SDF, TOWN, blocked, bytes, coast, height, inTkVillage, inTown, rng, shore } from './world'
+import { BLVD, BLVD_LINE, SDF, TOWN, blocked, bytes, coast, height, inTkVillage, inTown, rng, shore } from './world'
 
 // 実際の道路網。描画は地面のシェーダーが行い（地形にそのまま沿う）、街灯・車・歩行者も同じ線分を使う。
 /** 種別ごとの車道の半幅（実測値がないため見立て）。0 国道・主要道 1 県道 2 一般道 3 生活道路 4 構内路 5 農道 6 歩道 */
 const HALF = [4.8, 4.3, 3.4, 2.4, 1.8, 1.5, 0.9]
 
-export interface Seg { ax: number; az: number; bx: number; bz: number; len: number; hw: number; type: number; way: number; /** 道の始点からの距離 */ u: number; a: number; b: number }
+export interface Seg { ax: number; az: number; bx: number; bz: number; len: number; hw: number; type: number; way: number; /** 道の始点からの距離 */ u: number; a: number; b: number; /** 海岸通り（市街の外の区間） */ trunk?: boolean }
 export const segs: Seg[] = []
 /** 節点ごとの、そこに集まる線分 */
 const nodes: number[][] = []
@@ -34,6 +34,22 @@ export const onStrip = (x: number, z: number) => inTown(x) && z - shore(x) < 62
       u += len
     }
     i += 4 + n * 2
+  }
+  // 海岸通りの、市街の外の区間（浜崎の先の曲がり角と、真栄里から空港まで）。両端は実際の交差点の節点につながる
+  const B = BLVD_LINE, way = 100000
+  let prev = -1
+  for (let i = 0; i < B.length; i++) {
+    const p = B[i]!
+    if (!p.net) { prev = -1; continue }
+    if (prev >= 0 && (p.r - B[prev]!.r >= 8 || i === B.length - 1 || !B[i + 1]?.net)) {
+      const q = B[prev]!, len = Math.hypot(p.x - q.x, p.z - q.z)
+      if (len > 0.05) {
+        const a = node(q.x, q.z), b = node(p.x, p.z)
+        nodes[a]!.push(segs.length); nodes[b]!.push(segs.length)
+        segs.push({ ax: q.x, az: q.z, bx: p.x, bz: p.z, len, hw: BLVD.hw * (p.k + q.k) / 2, type: 0, way, u: q.r, a, b, trunk: true })
+      }
+      prev = i
+    } else if (prev < 0) prev = i
   }
 }
 
@@ -97,15 +113,17 @@ export function makeRoadTextures() {
 /** 地面シェーダー用: 最寄りの道。x = 縁までの距離、y = ほかの道の縁までの距離、z = 中心線からの横距離、w = 道なりの距離 */
 export const ROAD_GLSL = /* glsl */ `
 uniform sampler2D uRoadG,uRoadL;
+/** 最寄りの道の中心線からの横の距離（道の向きの左が正。海岸通りでは北が正） */
+float rdLat;
 vec4 road(vec2 p,out float hw,out float type){
-  vec4 o=vec4(3.,3.,0.,0.); hw=0.; type=9.; float way=-1.;
+  vec4 o=vec4(3.,3.,0.,0.); hw=0.; type=9.; float way=-1.; rdLat=0.;
   ivec2 c=ivec2(floor((p-vec2(${RG.x0}.,${RG.z0}.))/${RG.s}.));
   if(c.x<0||c.y<0||c.x>=${RG.w}||c.y>=${RG.h}) return o;
   vec2 g=texelFetch(uRoadG,c,0).rg; int k0=int(g.x)*2, n=int(g.y);
   for(int i=0;i<n;i++){
     int k=k0+i*2; vec4 s=texelFetch(uRoadL,ivec2(k%2048,k/2048),0), q=texelFetch(uRoadL,ivec2((k+1)%2048,(k+1)/2048),0);
     vec2 e=s.zw-s.xy, v=p-s.xy; float L=length(e), t=clamp(dot(v,e)/(L*L),0.,1.), d=length(v-e*t), sd=d-q.x;
-    if(sd<o.x){ if(q.w!=way) o.y=min(o.y,o.x); o.x=sd; o.z=d; o.w=q.z+t*L; hw=q.x; type=q.y; way=q.w; }
+    if(sd<o.x){ if(q.w!=way) o.y=min(o.y,o.x); o.x=sd; o.z=d; o.w=q.z+t*L; hw=q.x; type=q.y; way=q.w; rdLat=(v.x*e.y-v.y*e.x)/L; }
     else if(q.w!=way) o.y=min(o.y,sd);
   }
   return o;
@@ -127,11 +145,12 @@ export function placeLamps(density: (x: number, z: number) => number) {
   }
   for (const s of segs) {
     if (s.type > 3) continue
-    const gap = s.type < 2 ? 30 : 36, ux = (s.bx - s.ax) / s.len, uz = (s.bz - s.az) / s.len
+    // 海岸通りは市街と同じく海側の歩道に 32 m ごと
+    const gap = s.trunk ? 32 : s.type < 2 ? 30 : 36, ux = (s.bx - s.ax) / s.len, uz = (s.bz - s.az) / s.len
     for (let q = Math.ceil(s.u / gap); q * gap < s.u + s.len; q++) {
-      const t0 = q * gap - s.u, sd = q % 2 ? 1 : -1, o = s.hw + 0.8
+      const t0 = q * gap - s.u, sd = s.trunk ? -1 : q % 2 ? 1 : -1, o = s.hw + 0.8
       const x = s.ax + ux * t0 + uz * sd * o, z = s.az + uz * t0 - ux * sd * o
-      if (density(x, z) < (s.type < 2 ? 0.3 : 0.75) || onStrip(x, z) || roadGap(x, z) < 0.4 || blocked(x, z, 0.35) || inTkVillage(x, z) > 0.3) continue // 竹富の集落に街灯はない
+      if ((!s.trunk && density(x, z) < (s.type < 2 ? 0.3 : 0.75)) || onStrip(x, z) || roadGap(x, z) < 0.4 || blocked(x, z, 0.35) || inTkVillage(x, z) > 0.3) continue // 竹富の集落に街灯はない
       const ry = Math.atan2(-uz * sd, ux * sd), lx = x + Math.sin(ry) * REACH, lz = z + Math.cos(ry) * REACH
       const i = Math.floor((lx - RG.x0) / RG.s), j = Math.floor((lz - RG.z0) / RG.s), c = j * RG.w + i
       if (used.has(c)) continue
@@ -147,7 +166,7 @@ export function placeLamps(density: (x: number, z: number) => number) {
 // ---- 道路網の上を動くもの ----
 const town = (s: Seg) => [[s.ax, s.az], [s.bx, s.bz]].every(([x, z]) => x! > -3000 && x! < 2300 && z! < 3000 && !onStrip(x!, z!))
 /** 市街の道路。車は生活道路まで、人は歩道も含む */
-const nets = { car: segs.map(s => s.type <= 3 && town(s)), walk: segs.map(s => s.type !== 5 && town(s)) }
+const nets = { car: segs.map(s => s.type <= 3 && town(s) && !s.trunk), walk: segs.map(s => s.type !== 5 && town(s) && !s.trunk) }
 export class Mover {
   x = 0; z = 0; /** 進行方位（+Z から +X へ） */ a = 0
   private s: number; private t: number; private d: 1 | -1

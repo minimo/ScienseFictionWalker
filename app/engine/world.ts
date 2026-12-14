@@ -12,11 +12,6 @@ export const LAMP = 32
 export const TOWN = { x0: -2900, x1: 960, sx0: -2830, sx1: 890, depth: 75 }
 /** 高架トラム: 軌道の海岸線からの距離 D、車両の床の高さ Y、折り返す（停車する）位置 X0（東の終点）・X1（西の終点） */
 export const TRAM = { D: 51, Y: 15, X0: TOWN.sx0 + 130, X1: TOWN.sx1 - 90 }
-/** 終点の駅。x は停車位置（車両の中心）、out は線路の先の向き（+1 = 西、-1 = 東） */
-export const STATIONS = [
-  { name: '浜崎', en: 'Hamasaki', x: TRAM.X1, out: 1 },
-  { name: '真栄里', en: 'Maezato', x: TRAM.X0, out: -1 },
-] as const
 /**
  * 駅の寸法（海岸線からの距離 d と、停車位置から線路の先へ向かう距離 u）。ホームは軌道の北側の d0–d1、u = ±len。
  * ホームの線路の先の端に箱形の駅舎（u = len–u1、d = bd0–bd1、壁の厚さ t）が付く。駅舎の中は、ホームから sd0–sd1 の幅の階段が
@@ -32,18 +27,19 @@ export const STATION_CEIL = 4.5
 const footY: number[] = []
 /** コンコースの床の高さ。床の板が地面と同じ高さで重なってちらつかないよう、地面より FLOOR_LIFT 上げる */
 export const STATION_FLOOR_LIFT = 0.06
-export const stationFoot = (i: number) => footY[i] ??= STATION_FLOOR_LIFT + height(STATIONS[i]!.x + STATIONS[i]!.out * (PLATFORM.len + PLATFORM.run + PLATFORM.u1) / 2, shore(STATIONS[i]!.x) + (PLATFORM.bd0 + PLATFORM.bd1) / 2)
+export const stationFoot = (i: number) => footY[i] ??= (() => { const p = STATIONS[i]!.at((PLATFORM.len + PLATFORM.run + PLATFORM.u1) / 2, (PLATFORM.bd0 + PLATFORM.bd1) / 2); return STATION_FLOOR_LIFT + height(p.x, p.z) })()
 /** 階段の上端から t m 下った所の段の高さ（歩く面はなめらかな坂として扱う） */
 export function stairY(i: number, t: number) {
-  const P = PLATFORM, f = (P.run - P.land) / 2, top = TRAM.Y, foot = stationFoot(i), mid = (top + foot) / 2
+  const P = PLATFORM, f = (P.run - P.land) / 2, top = STATIONS[i]!.y, foot = stationFoot(i), mid = (top + foot) / 2
   return t < f ? top - ((top - mid) * t) / f : t < f + P.land ? mid : mid - ((mid - foot) * Math.min(f, t - f - P.land)) / f
 }
 /** 駅の中の (u, d)。どの駅にも近くなければ null */
 export function stationUD(x: number, z: number) {
-  const d = z - shore(x)
-  if (d < PLATFORM.d0 || d > PLATFORM.bd1) return null
   for (let i = 0; i < STATIONS.length; i++) {
-    const s = STATIONS[i]!, u = (x - s.x) * s.out
+    const S = STATIONS[i]!
+    if (Math.abs(x - S.cx) > 160 || Math.abs(z - S.cz) > 160) continue
+    const { u, d } = S.ud(x, z)
+    if (d < PLATFORM.d0 || d > PLATFORM.bd1) continue
     if (u > -PLATFORM.len - 1 && u < PLATFORM.u1 + 1) return { i, u, d }
   }
   return null
@@ -59,7 +55,7 @@ export function stationFloor(x: number, z: number): { i: number; y: number; kind
   const q = stationUD(x, z), P = PLATFORM
   if (!q) return null
   const { i, u, d } = q
-  if (u > -P.len && u <= P.len && d <= P.d1) return { i, y: TRAM.Y, kind: 'platform' }
+  if (u > -P.len && u <= P.len && d <= P.d1) return { i, y: STATIONS[i]!.y, kind: 'platform' }
   if (u > P.len && u < P.len + P.run && d > P.sd0 && d < P.sd1) return { i, y: stairY(i, u - P.len), kind: 'stair' }
   // コンコース（出入口の壁の厚みの所も含む）
   if (u >= P.len + P.run && d > P.bd0 + P.t && (
@@ -181,6 +177,227 @@ export function shore(x: number) {
   return (g * g * g * n[i - 1]! + (3 * f * f * f - 6 * f * f + 4) * n[i]! + (-3 * f * f * f + 3 * f * f + 3 * f + 1) * n[i + 1]! + f * f * f * n[i + 2]!) / 6
 }
 export const shoreSlope = (x: number) => (shore(x + 1) - shore(x - 1)) / 2
+
+// ---- 高架トラムの線路と海岸通り（真栄里の先で海岸を離れ、石垣空港まで延びる） ----
+// 線路は浜崎の先（西）から始まる 1 本の線。道のり s は西の端が 0 で、空港へ向かって増える。
+// 市街では海岸線から TRAM.D の所を通り、真栄里の先（x = TOWN.sx0、点 J）からは直線と円弧で空港駅まで行く。
+/** 線路の西の端の x（浜崎駅の先） */
+const LINE_WEST = TOWN.sx1 - 10
+/** 空港駅の停車位置（空港座標 u, v）。線路はターミナル前の駐車場の外側を v 一定の直線で北東へ進む */
+export const AIRPORT_STOP = { u: 500, v: 660.4 }
+/** 海岸通りの空港側の端: 国道と空港への道が交わる交差点。浜崎側の端: 浜崎駅の先の交差点（北の市街へ続く道と、西の港の道） */
+export const ROAD_ENDS = { airport: { x: -8801.6, z: 5197.9 }, west: { x: 918.8, z: 88.4 } }
+/** 海岸通り（線路から海側へずれた帯）: 中心線の、市街の海岸線からの距離と、半幅 */
+export const BLVD = { d: 27.75, hw: 14.25 }
+const LX: number[] = [], LZ: number[] = []
+/** 直線と円弧でつないだ線を step m ごとに点にする。turn[i] は pts[i + 1] の角の半径 */
+function filletLine(pts: number[][], turn: number[], step: number, put: (x: number, z: number) => void) {
+  let px = pts[0]![0]!, pz = pts[0]![1]!
+  const seg = (ax: number, az: number, bx: number, bz: number) => { const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / step)); for (let k = 0; k < n; k++) put(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n) }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i - 1] as [number, number], [bx, bz] = pts[i] as [number, number], [cx, cz] = pts[i + 1] as [number, number], R = turn[i - 1]!
+    const l1 = Math.hypot(bx - ax, bz - az), l2 = Math.hypot(cx - bx, cz - bz), t1x = (bx - ax) / l1, t1z = (bz - az) / l1, t2x = (cx - bx) / l2, t2z = (cz - bz) / l2
+    const th = Math.atan2(t1x * t2z - t1z * t2x, t1x * t2x + t1z * t2z), tl = R * Math.tan(Math.abs(th) / 2), sg = th > 0 ? 1 : -1
+    const qx = bx - t1x * tl, qz = bz - t1z * tl, ox = qx - t1z * sg * R, oz = qz + t1x * sg * R, a0 = Math.atan2(qz - oz, qx - ox)
+    seg(px, pz, qx, qz)
+    const n = Math.max(1, Math.round((Math.abs(th) * R) / step))
+    for (let k = 0; k < n; k++) { const a = a0 + (th * k) / n; put(ox + R * Math.cos(a), oz + R * Math.sin(a)) }
+    px = bx + t2x * tl; pz = bz + t2z * tl
+  }
+  const [ex, ez] = pts[pts.length - 1]!
+  seg(px, pz, ex!, ez!); put(ex!, ez!)
+}
+for (let x = LINE_WEST; x > TOWN.sx0; x -= 2) { LX.push(x); LZ.push(shore(x) + TRAM.D) }
+const LINE_J = LX.length
+{
+  const jx = TOWN.sx0, jz = shore(jx) + TRAM.D, sl = shoreSlope(jx), l = Math.hypot(1, sl)
+  const c6 = fromField(3000, AIRPORT_STOP.v), end = fromField(AIRPORT_STOP.u - 50, AIRPORT_STOP.v)
+  // 海岸沿いに少し進んでから北東へ折れ、宮良の集落の西を抜けて湾の奥を回り、丘の肩を越えて空港の南西から入る
+  filletLine([[jx, jz], [jx - 150 / l, jz - (150 * sl) / l], [-3480, 420], [-3780, 1550], [-4400, 2380], [-5900, 2950], [c6.x, c6.z], [end.x, end.z]],
+    [450, 900, 900, 800, 1200, 1500], 2, (x, z) => { LX.push(x); LZ.push(z) })
+}
+const LS = [0], LTX: number[] = [], LTZ: number[] = []
+for (let i = 1; i < LX.length; i++) LS.push(LS[i - 1]! + Math.hypot(LX[i]! - LX[i - 1]!, LZ[i]! - LZ[i - 1]!))
+for (let i = 0; i < LX.length; i++) {
+  const a = Math.max(0, i - 1), b = Math.min(LX.length - 1, i + 1), dx = LX[b]! - LX[a]!, dz = LZ[b]! - LZ[a]!, l = Math.hypot(dx, dz)
+  LTX.push(dx / l); LTZ.push(dz / l)
+}
+/** 線路: 点 J（海岸を離れる所）の道のり sJ と全長 len */
+export const LINE = { sJ: LS[LINE_J]!, len: LS[LS.length - 1]! }
+const lineIndex = (s: number) => {
+  let a = 0, b = LS.length - 1
+  while (b - a > 1) { const m = (a + b) >> 1; if (LS[m]! <= s) a = m; else b = m }
+  return a
+}
+/** 道のり s の所の線路の中心と、空港へ向かう向き (tx, tz) */
+export function lineAt(s: number) {
+  s = clamp(s, 0, LINE.len)
+  const i = lineIndex(s), f = (s - LS[i]!) / Math.max(1e-6, LS[i + 1]! - LS[i]!)
+  return { x: lerp(LX[i]!, LX[i + 1]!, f), z: lerp(LZ[i]!, LZ[i + 1]!, f), tx: lerp(LTX[i]!, LTX[i + 1]!, f), tz: lerp(LTZ[i]!, LTZ[i + 1]!, f) }
+}
+/** 市街の区間で、x の所の道のり */
+export const lineS = (x: number) => { const t = clamp((LINE_WEST - x) / 2, 0, LINE_J - 1), i = Math.min(LINE_J - 2, Math.floor(t)); return lerp(LS[i]!, LS[i + 1]!, t - i) }
+/**
+ * 海岸通りの横方向: 線路から北（駅のホームの側）へ向かう向き。市街では海岸線からの距離 d の向き（真北）で測るので、
+ * 点 J から 200 m かけて線路に直交する向きへ移す。k はその向きの、線路に直交する成分（道幅もこの割合で狭まる）
+ */
+export function lineSide(s: number) {
+  const p = lineAt(s), w = smooth(LINE.sJ, LINE.sJ + 200, s), mx = lerp(0, p.tz, w), mz = lerp(1, -p.tx, w)
+  return { x: p.x, z: p.z, mx, mz, k: mx * p.tz - mz * p.tx }
+}
+
+/** 線路沿いの帯（道路と高架）を均した地面の高さ。道のりで 10 m ごと */
+let lineProf: Float32Array | null = null
+function lineProfile() {
+  if (lineProf) return lineProf
+  const n = Math.ceil((LINE.len - LINE.sJ) / 10) + 1, raw = new Float32Array(n)
+  for (let k = 0; k < n; k++) {
+    const s = LINE.sJ + k * 10, q = lineSide(s), rx = q.x - q.mx * (TRAM.D - BLVD.d), rz = q.z - q.mz * (TRAM.D - BLVD.d)
+    raw[k] = (ground(q.x, q.z, coast(q.x, q.z)) + ground(rx, rz, coast(rx, rz))) / 2
+  }
+  // 起伏をならす（前後 150 m の平均を 2 回）。点 J では市街の地盤の高さに合わせる
+  let a = raw
+  for (let pass = 0; pass < 2; pass++) {
+    const b = new Float32Array(n)
+    for (let k = 0; k < n; k++) { let t = 0; for (let j = -15; j <= 15; j++) t += a[clamp(k + j, 0, n - 1)]!; b[k] = t / 31 }
+    a = b
+  }
+  for (let k = 0; k < n; k++) a[k] = lerp(STREET_Y, a[k]!, smooth(0, 150, k * 10))
+  return (lineProf = a)
+}
+/** 道のり s の所の、均した地面の高さ（市街の区間は通りの高さ） */
+export function lineGround(s: number) {
+  if (s <= LINE.sJ) return STREET_Y
+  const a = lineProfile(), t = clamp((s - LINE.sJ) / 10, 0, a.length - 1.001), i = Math.floor(t)
+  return lerp(a[i]!, a[i + 1]!, t - i)
+}
+/** 道のり s の所の、高架の車両の床の高さ */
+export const lineY = (s: number) => lineGround(s) + TRAM.Y - STREET_Y
+
+/** 線路の空港寄りの区間（点 J から先）のまわりの格子: 線路からの横の距離 lat（北が正）と道のり s。8 m ごと */
+const BG = (() => {
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9
+  for (let i = LINE_J; i < LX.length; i++) { x0 = Math.min(x0, LX[i]!); x1 = Math.max(x1, LX[i]!); z0 = Math.min(z0, LZ[i]!); z1 = Math.max(z1, LZ[i]!) }
+  const s = 8, R = 110
+  return { x0: x0 - R, z0: z0 - R, x1: x1 + R, z1: z1 + R, s, w: Math.ceil((x1 - x0 + 2 * R) / s) + 1, h: Math.ceil((z1 - z0 + 2 * R) / s) + 1, R }
+})()
+let bandLat: Float32Array | null = null, bandS: Float32Array | null = null
+function buildBand() {
+  const N = BG.w * BG.h, lat = new Float32Array(N).fill(1e4), ss = new Float32Array(N), best = new Float32Array(N).fill(1e12), r = Math.ceil(BG.R / BG.s)
+  for (let i = LINE_J; i < LX.length; i++) {
+    const cx = LX[i]!, cz = LZ[i]!, tx = LTX[i]!, tz = LTZ[i]!, ci = Math.round((cx - BG.x0) / BG.s), cj = Math.round((cz - BG.z0) / BG.s)
+    for (let j = cj - r; j <= cj + r; j++) for (let k = ci - r; k <= ci + r; k++) {
+      if (k < 0 || j < 0 || k >= BG.w || j >= BG.h) continue
+      const vx = BG.x0 + k * BG.s - cx, vz = BG.z0 + j * BG.s - cz, d2 = vx * vx + vz * vz, c = j * BG.w + k
+      if (d2 > BG.R * BG.R || d2 >= best[c]!) continue
+      const along = vx * tx + vz * tz
+      if (i === LINE_J && along < 0) continue // 点 J より市街側は市街の海岸通りのまま
+      best[c] = d2; lat[c] = vx * tz - vz * tx; ss[c] = clamp(LS[i]! + along, LINE.sJ, LINE.len)
+    }
+  }
+  bandLat = lat; bandS = ss
+}
+/** 線路の空港寄りの区間の近くなら、線路からの横の距離 lat（北・駅の側が正）と道のり s */
+export function lineBand(x: number, z: number) {
+  if (x < BG.x0 || x > BG.x1 || z < BG.z0 || z > BG.z1) return null
+  if (!bandLat) buildBand()
+  const u = (x - BG.x0) / BG.s, v = (z - BG.z0) / BG.s, i = Math.min(BG.w - 2, Math.floor(u)), j = Math.min(BG.h - 2, Math.floor(v)), c = j * BG.w + i
+  const L = bandLat!, S = bandS!
+  if (L[c]! > 1e3 || L[c + 1]! > 1e3 || L[c + BG.w]! > 1e3 || L[c + BG.w + 1]! > 1e3) return null
+  const fu = u - i, fv = v - j, bl = (a: Float32Array) => lerp(lerp(a[c]!, a[c + 1]!, fu), lerp(a[c + BG.w]!, a[c + BG.w + 1]!, fu), fv)
+  return { lat: bl(L), s: bl(S) }
+}
+/** 均す帯の、線路からの横の範囲（海側は海岸通りの路肩まで、北は空港駅の駅舎まで） */
+const BAND_LAT = [-(TRAM.D - BLVD.d + BLVD.hw) - 4, 13] as const
+/** 線路沿いの帯の中か（m だけ広げて判定する。建物や木を置かない） */
+export const inLineBand = (x: number, z: number, m = 0) => { const q = lineBand(x, z); return !!q && q.lat > BAND_LAT[0] - m && q.lat < BAND_LAT[1] + m }
+/** 線路の空港寄りの区間から r m 以内か（粗い判定。地形の格子を細かくする所に使う） */
+const LINE_SPARSE: number[] = []
+for (let i = LINE_J; i < LX.length; i += 20) LINE_SPARSE.push(LX[i]!, LZ[i]!)
+export function lineNear(x: number, z: number, r: number) {
+  for (let i = 0; i < LINE_SPARSE.length; i += 2) if (Math.abs(LINE_SPARSE[i]! - x) < r + 40 && Math.abs(LINE_SPARSE[i + 1]! - z) < r + 40 && Math.hypot(LINE_SPARSE[i]! - x, LINE_SPARSE[i + 1]! - z) < r + 40) return true
+  return false
+}
+/** 帯の地面を、道のりごとの均した高さへ寄せる（帯の外 30 m で元の地形に戻る。浜には及ぼさない） */
+function lineFlat(x: number, z: number, d: number, y: number) {
+  if (x < BG.x0 || x > BG.x1 || z < BG.z0 || z > BG.z1 || d < -2) return y
+  const q = lineBand(x, z)
+  if (!q) return y
+  const out = Math.max(0, BAND_LAT[0] - q.lat, q.lat - BAND_LAT[1]), w = smooth(30, 0, out) * smooth(-2, 8, d)
+  return w > 0 ? lerp(y, lineGround(q.s), w) : y
+}
+
+/**
+ * 海岸通りの中心線: 浜崎の先の交差点（西の端）から、市街の海岸沿い、線路の海側を経て、空港の手前の交差点（東の端）まで。
+ * 点ごとに位置、横の向き m（北が正。車線の位置は中心 + m × 市街での海岸線からの距離の差）、道幅の割合 k、
+ * 道路網として描く区間か（市街の区間は地面のシェーダーが海岸線からの距離で描く）
+ */
+export interface BlvdPt { x: number; z: number; mx: number; mz: number; k: number; net: boolean; r: number }
+export const BLVD_LINE: BlvdPt[] = (() => {
+  const l: Omit<BlvdPt, 'r'>[] = [], W = ROAD_ENDS.west, x0 = TOWN.sx1, z0 = shore(x0) + BLVD.d, R = W.x - x0
+  // 西の端: 交差点から南へ下り、左へ曲がって東へ向かう
+  for (let z = W.z; z > z0 + R; z -= 4) l.push({ x: W.x, z, mx: -1, mz: 0, k: 1, net: true })
+  for (let k = 0; k < 12; k++) { const a = (-Math.PI / 2 * k) / 12; l.push({ x: x0 + R * Math.cos(a), z: z0 + R + R * Math.sin(a), mx: -Math.cos(a), mz: -Math.sin(a), k: 1, net: true }) }
+  for (let x = x0; x > TOWN.sx0; x -= 4) l.push({ x, z: shore(x) + BLVD.d, mx: 0, mz: 1, k: 1, net: x === x0 })
+  // 点 J から先は線路の海側。空港の手前の交差点にいちばん近づいた所で交差点へつなぐ
+  const A = ROAD_ENDS.airport, ext: Omit<BlvdPt, 'r'>[] = []
+  for (let i = LINE_J; i < LX.length; i++) {
+    const q = lineSide(LS[i]!)
+    ext.push({ x: q.x - q.mx * (TRAM.D - BLVD.d), z: q.z - q.mz * (TRAM.D - BLVD.d), mx: q.mx, mz: q.mz, k: q.k, net: true })
+  }
+  let best = 0
+  ext.forEach((p, i) => { if (Math.hypot(p.x - A.x, p.z - A.z) < Math.hypot(ext[best]!.x - A.x, ext[best]!.z - A.z)) best = i })
+  l.push(...ext.slice(0, best), { ...ext[best]!, x: A.x, z: A.z })
+  let r = 0
+  return l.map((p, i) => { if (i) r += Math.hypot(p.x - l[i - 1]!.x, p.z - l[i - 1]!.z); return { ...p, r } })
+})()
+/** 海岸通りの中心線の、西の端からの道のり r の所: 位置、進む向き（東の端へ向かう向き）、横の向き */
+export function blvdAt(r: number) {
+  const B = BLVD_LINE
+  r = clamp(r, 0, B[B.length - 1]!.r)
+  let a = 0, b = B.length - 1
+  while (b - a > 1) { const m = (a + b) >> 1; if (B[m]!.r <= r) a = m; else b = m }
+  const p = B[a]!, q = B[b]!, f = (r - p.r) / Math.max(1e-6, q.r - p.r), L = Math.max(1e-6, q.r - p.r)
+  return { x: lerp(p.x, q.x, f), z: lerp(p.z, q.z, f), tx: (q.x - p.x) / L, tz: (q.z - p.z) / L, mx: lerp(p.mx, q.mx, f), mz: lerp(p.mz, q.mz, f) }
+}
+
+// ---- 高架トラムの駅 ----
+/** 駅の (u, d) とワールド座標の対応。u は停車位置から線路の先（駅舎の側）へ、d は市街の駅では海岸線から、空港駅では線路から北へ TRAM.D を足した距離 */
+export interface Station {
+  name: string; en: string
+  /** u の正の向きが、空港へ向かう向きのとき -1、浜崎へ向かう向きのとき +1（板の向きの計算に使う） */
+  out: 1 | -1
+  /** 停車位置の道のりと、およその位置（近くの駅を探すのに使う） */
+  s: number; cx: number; cz: number
+  /** ホームの床の高さ */
+  readonly y: number
+  at(u: number, d: number): { x: number; z: number; a: number }
+  ud(x: number, z: number): { u: number; d: number }
+  /** 改札の内側から見る出口の案内 */
+  exit: string
+}
+const shoreStation = (name: string, en: string, x0: number, out: 1 | -1, exit: string): Station => ({
+  name, en, out, s: lineS(x0), cx: x0, cz: shore(x0) + TRAM.D, y: TRAM.Y, exit,
+  at: (u, d) => { const x = x0 + out * u; return { x, z: shore(x) + d, a: -Math.atan(shoreSlope(x)) } },
+  ud: (x, z) => ({ u: (x - x0) * out, d: z - shore(x) }),
+})
+const airportStation = (): Station => {
+  const o = fromField(AIRPORT_STOP.u, AIRPORT_STOP.v), tx = -AIRPORT.dx, tz = -AIRPORT.dz, nx = tz, nz = -tx, a = Math.atan2(nx, nz)
+  // 停車位置の道のり: 線路の終点から 50 m 手前
+  const s = LINE.len - 50
+  return {
+    name: '石垣空港', en: 'Ishigaki Airport', out: -1, s, cx: o.x, cz: o.z, exit: '空港ターミナル  Airport Terminal',
+    get y() { return lineY(s) },
+    at: (u, d) => ({ x: o.x + tx * u + nx * (d - TRAM.D), z: o.z + tz * u + nz * (d - TRAM.D), a }),
+    ud: (x, z) => ({ u: (x - o.x) * tx + (z - o.z) * tz, d: TRAM.D + (x - o.x) * nx + (z - o.z) * nz }),
+  }
+}
+/** 駅（線路の西から順に）。浜崎と石垣空港が終点、真栄里は途中駅 */
+export const STATIONS: Station[] = [
+  shoreStation('浜崎', 'Hamasaki', TRAM.X1, 1, '市街・海岸通り  City / Seafront'),
+  shoreStation('真栄里', 'Maezato', TRAM.X0, -1, '市街・海岸通り  City / Seafront'),
+  airportStation(),
+]
 
 export const bytes = (b: string) => Uint8Array.from(atob(b), c => c.charCodeAt(0))
 
@@ -417,7 +634,7 @@ const fine = (p: Patch, x: number, z: number, d: number) => {
 
 /** 地形の高さ */
 export function height(x: number, z: number) {
-  const d = coast(x, z), y = ground(x, z, d)
+  const d = coast(x, z), y = lineFlat(x, z, d, ground(x, z, d))
   const p = x < PG.x0 || z < PG.z0 || x > PG.x0 + (PG.w - 1) * PG.s || z > PG.z0 + (PG.h - 1) * PG.s ? 0 : portW(x, z)
   if (p <= 0) return y
   // 竹富港: 陸は岸壁の高さに均す。岸壁の前の海は深く掘り下げ、地形はエプロンの床の下（岸壁の線から 2.5 m 以内）で海底まで落とす

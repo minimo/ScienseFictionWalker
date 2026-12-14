@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { U, patch, NOISE_GLSL, ATMOS_GLSL, REFL_GLSL } from './atmosphere'
 import { ROAD_GLSL } from './roads'
-import { KSDF, LIGHTHOUSE, PG, TKG, portDeep, portHarbor, portSdf, tkBeach, tkDistrict, SDF, SHORE_GLSL, TOWN, coast, height, kbeachData, kisletData, ksdfData, rng, sdfData, shore, smooth } from './world'
+import { BLVD, KSDF, lineNear, LIGHTHOUSE, PG, TKG, portDeep, portHarbor, portSdf, tkBeach, tkDistrict, SDF, SHORE_GLSL, TOWN, coast, height, kbeachData, kisletData, ksdfData, rng, sdfData, shore, smooth } from './world'
 
 /** R = 海岸線までの距離（CPU 側の coast() と同じ格子）、G = 宅地の度合い */
 export function makeCoastTexture(houses: Float32Array) {
@@ -116,6 +116,11 @@ function groundMaterial() {
             float clear=step(.6,rd.y); // 交差点の中では線を引かない
             if(ty<2.5) m=lineAt(rd.z,0.,.08)*(ty<.5?1.:dash(rd.w,10.,5.))*clear;
             if(ty<2.5) m=max(m,lineAt(rd.x,-.45,.07)*clear);
+            if(ty<.5&&hw>8.){ // 海岸通り: 市街と同じ線を、市街での海岸線からの距離に直して引く
+              float dd=${BLVD.d.toFixed(2)}+rdLat*${BLVD.hw.toFixed(2)}/hw;
+              m=max(lineAt(dd,14.8,.09),max(lineAt(dd,26.6,.07),max(lineAt(dd,27.1,.07),lineAt(dd,39.6,.09))));
+              m=max(m,max(lineAt(dd,18.8,.07),max(lineAt(dd,22.7,.07),max(lineAt(dd,31.2,.07),lineAt(dd,35.3,.07))))*dash(rd.w,12.,5.))*clear;
+            }
             if(ty<3.5&&ty>2.5) m=lineAt(rd.x,-.3,.06)*clear*step(.8,dens);
             as=mix(as,vec3(.5,.5,.47)*(.6+.5*n1.b),m*.75*smoothstep(.15,.45,n1.a+n2.a*.4)*exp(-dist*.004));
             if(ty>4.5) as=ty>5.5?vec3(.20,.185,.16)*(.75+.5*n1.b):mix(vec3(.17,.105,.065)*(.7+.6*n1.b),grass,smoothstep(.35,.1,rd.z)*.7); // 農道は轍の間に草
@@ -194,6 +199,8 @@ export function makeTerrain(focus: { x: number; z: number }[]) {
     let want = d > 250 + r && height(x, z) < 12 ? 100 : 50
     if (Math.abs(d + 25) < 45 + r) want = f < 3500 ? U1 : 25
     if (x > -3200 && x < 2300 && z < 2800 && d > -60) want = Math.min(want, 25)
+    // 空港へ延びる高架と海岸通りの帯（均した地面の縁が崩れないよう細かく）
+    if (d > -60 - r && lineNear(x, z, r + 60)) want = Math.min(want, U1)
     if (f < 800) want = U1
     else if (f < 2200) want = Math.min(want, 25)
     // 平久保埼灯台の小丘と崖は細かく

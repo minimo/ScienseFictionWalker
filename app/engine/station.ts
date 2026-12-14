@@ -2,13 +2,11 @@ import * as THREE from 'three'
 import { type GlowField, patch } from './atmosphere'
 import { M4, glowMat, instanced, simpleMat } from './city'
 import type { Tram } from './life'
-import { CROWD, PLATFORM as P, STATIONS, STATION_CEIL, TRAM, addCollider, rng, shore, shoreSlope, stairY, stationFoot, stationUD } from './world'
+import { CROWD, PLATFORM as P, STATIONS, STATION_CEIL, addCollider, rng, stairY, stationFoot, stationUD } from './world'
 
-// 高架トラム 石垣臨港線の両端の駅。軌道の北（街）側に相対式のホームがあり、線路の先の端に箱形の駅舎が付く。
+// 高架トラム 石垣臨港線の駅（浜崎・真栄里・石垣空港）。軌道の北（街・ターミナル）側にホームがあり、ホームの東（空港駅は線路の先）の端に箱形の駅舎が付く。
 // 駅舎の中は、ホームから地上のコンコースへ下りる大階段と、改札の列・券売機・発車標。出入口は自動扉。
-// 位置は「停車位置から線路の先へ向かう距離 u」と「海岸線からの距離 d」で決め、海岸線の曲がりに沿わせる。
-
-const Y = TRAM.Y
+// 位置は「停車位置から駅舎の側へ向かう距離 u」と「海岸線（空港駅では線路から TRAM.D 南）からの距離 d」で決め、海岸線の曲がりに沿わせる。
 
 const canvas = (w: number, h: number) => {
   const c = document.createElement('canvas')
@@ -53,27 +51,28 @@ function fareTex(here: number) {
   g.fillStyle = '#f4f2ec'; g.fillRect(0, 0, w, h)
   g.fillStyle = '#1d5fb8'; g.fillRect(0, 0, w, 54)
   g.fillStyle = '#ffffff'; g.font = `700 32px ${JP}`; g.fillText('きっぷうりば  Tickets', 24, 38)
-  const xs = [140, 512, 884], names = ['浜崎', '離島ターミナル', '真栄里'], me = here === 0 ? 0 : 2
-  g.strokeStyle = '#1d5fb8'; g.lineWidth = 10; g.beginPath(); g.moveTo(xs[0]!, 150); g.lineTo(xs[2]!, 150); g.stroke()
+  const xs = [110, 370, 630, 900], names = ['浜崎', '離島ターミナル', '真栄里', '石垣空港'], me = [0, 2, 3][here]!
+  const fare = (k: number) => (k === 3) !== (me === 3) ? '¥500' : '¥200'
+  g.strokeStyle = '#1d5fb8'; g.lineWidth = 10; g.beginPath(); g.moveTo(xs[0]!, 150); g.lineTo(xs[3]!, 150); g.stroke()
   xs.forEach((x, k) => {
     g.fillStyle = k === me ? '#d8402c' : '#ffffff'; g.strokeStyle = '#1d5fb8'; g.lineWidth = 6
     g.beginPath(); g.arc(x, 150, 18, 0, Math.PI * 2); g.fill(); g.stroke()
-    g.fillStyle = '#16181c'; g.textAlign = 'center'; g.font = `700 34px ${JP}`; g.fillText(names[k]!, x, 112)
-    g.font = `600 30px ${EN}`; g.fillStyle = '#4a4d53'; g.fillText(k === me ? '現在地' : '¥200', x, 214)
+    g.fillStyle = '#16181c'; g.textAlign = 'center'; g.font = `700 ${names[k]!.length > 4 ? 30 : 34}px ${JP}`; g.fillText(names[k]!, x, 112)
+    g.font = `600 30px ${EN}`; g.fillStyle = '#4a4d53'; g.fillText(k === me ? '現在地' : fare(k), x, 214)
   })
-  g.textAlign = 'left'; g.fillStyle = '#4a4d53'; g.font = `500 24px ${JP}`; g.fillText('全線均一 200円　交通系ICカードがご利用になれます', 24, 266)
+  g.textAlign = 'left'; g.fillStyle = '#4a4d53'; g.font = `500 24px ${JP}`; g.fillText('市街の区間 200円・空港まで 500円　交通系ICカードがご利用になれます', 24, 266)
   return texOf(c)
 }
 
 /** 改札の内側（ホーム側）から見る案内 */
-function exitTex() {
+function exitTex(to: string) {
   const w = 1024, h = 256, { c, g } = canvas(w, h)
   g.fillStyle = '#1a1c20'; g.fillRect(0, 0, w, h)
   g.fillStyle = '#f2c21b'; g.fillRect(36, 60, 136, 136)
   g.fillStyle = '#1a1c20'; g.font = `700 64px ${JP}`; g.textAlign = 'center'; g.fillText('出', 104, 152)
   g.textAlign = 'left'; g.fillStyle = '#f2c21b'; g.font = `700 92px ${JP}`; g.fillText('出口', 204, 150)
   g.fillStyle = '#ffffff'; g.font = `600 44px ${EN}`; g.fillText('Exit', 420, 146)
-  g.font = `500 34px ${JP}`; g.fillText('市街・海岸通り  City / Seafront', 204, 216)
+  g.font = `500 34px ${JP}`; g.fillText(to, 204, 216)
   return texOf(c)
 }
 
@@ -88,7 +87,7 @@ class Board {
     this.tex = texOf(c)
   }
   draw(tram: Tram) {
-    const to = STATIONS[1 - this.i]!.name, at = tram.at === this.i
+    const dest = STATIONS[tram.dest(this.i)]!, to = dest.name, at = tram.at === this.i
     const t = at ? Math.ceil(tram.wait) : tram.eta(this.i)
     const state = at ? (t > 10 ? `発車まで ${t} 秒` : 'まもなく発車') : t < 45 ? 'まもなく到着' : `到着まで 約 ${Math.ceil(t / 60)} 分`
     const key = `${to}|${state}`
@@ -104,7 +103,7 @@ class Board {
     g.fillStyle = '#ffffff'; g.font = `700 58px ${JP}`; g.fillText(`${to} 行`, 150, 140)
     g.fillStyle = at ? '#7dff8a' : '#ffd34a'; g.font = `700 50px ${JP}`; g.textAlign = 'right'; g.fillText(state, w - 24, 138)
     g.textAlign = 'left'; g.fillStyle = '#8f96a3'; g.font = `500 28px ${JP}`
-    g.fillText(at ? `${STATIONS[this.i]!.name}駅 ホームに停車中 / Now boarding` : `終点 ${to}  /  For ${STATIONS[1 - this.i]!.en}`, 24, 210)
+    g.fillText(at ? `${STATIONS[this.i]!.name}駅 ホームに停車中 / Now boarding` : `終点 ${to}  /  For ${dest.en}`, 24, 210)
     this.tex.needsUpdate = true
   }
 }
@@ -130,8 +129,8 @@ export class Stations {
     const flapMat = patch(new THREE.MeshStandardMaterial({ color: 0xd8483a, roughness: 0.3, transparent: true, opacity: 0.85 }), { key: 'plain' })
 
     STATIONS.forEach((S, i) => {
-      /** (u, d) → ワールド座標と、海岸線に沿った向き */
-      const at = (u: number, d: number) => { const x = S.x + S.out * u; return { x, z: shore(x) + d, a: -Math.atan(shoreSlope(x)) } }
+      /** (u, d) → ワールド座標と、海岸線（線路）に沿った向き */
+      const at = (u: number, d: number) => S.at(u, d), Y = S.y
       const v3 = (u: number, d: number, y: number) => { const p = at(u, d); return new THREE.Vector3(p.x, y, p.z) }
       /** u0–u1 の間を d の位置に、海岸線に沿って区切りながら並べる箱 */
       const run = (to: THREE.Matrix4[], u0: number, u1: number, d: number, y: number, sy: number, sz: number, seg = 6) => {
@@ -277,9 +276,9 @@ export class Stations {
       // 改札の上の案内: 外側（コンコース）は発車標、内側（階段側）は出口の案内
       const board = new Board(i)
       this.boards.push(board)
-      board.draw({ at: -1, wait: 0, eta: () => 999 } as unknown as Tram)
+      board.draw({ at: -1, wait: 0, eta: () => 999, dest: () => (i ? 0 : STATIONS.length - 1) } as unknown as Tram)
       plate(signMat(board.tex, 1.25), G + 0.9, sd, F + 3.4, 3.9, 0.975, Math.PI / 2, 0.065)
-      plate(signMat(exitTex(), 1.2), G + 0.9, sd, F + 3.4, 3.9, 0.975, -Math.PI / 2, 0.065)
+      plate(signMat(exitTex(S.exit), 1.2), G + 0.9, sd, F + 3.4, 3.9, 0.975, -Math.PI / 2, 0.065)
       box(dark, G + 0.9, sd, F + 3.4, 0.07, 1.05, 4.0)
       for (const e of [-1.6, 1.6]) box(steel, G + 0.9, sd + e, F + 4.05, 0.03, 0.9, 0.03)
       // 券売機と運賃表（改札の外、南の壁ぎわ）

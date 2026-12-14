@@ -101,15 +101,15 @@ export function makeTrees(spots: { x: number; z: number; r: number; n: number }[
     sets[Math.floor(vnoise(x * 0.02 + 9, z * 0.02 + 9) * 2.2 + r() * 0.9) % 3]!.push(m) // 同じ種類が寄り集まる
     if (q < 160) addCollider(x, z, 0.7, 0.7)
   }
-  // 近景・中景・遠景の境は、前後の距離で画素を混ぜて少しずつ入れ替える
-  const leaf = leafMaterial('foliage', '', 0.62, { out: [40, 70] }), leafMid = leafMaterial('foliage', '', 0.62, { in: [40, 70], out: [180, 240] }), bark = barkMaterial(), far = farLeafMaterial('canopy2', '', { in: [180, 240] })
+  // 近景・中景・遠景の境は、前後の距離で画素を混ぜて少しずつ入れ替える。中景の板は 400 m あたりまで使い、影を落とすのは 240 m まで
+  const leaf = leafMaterial('foliage', '', 0.62, { out: [40, 70] }), leafMid = leafMaterial('foliage', '', 0.62, { in: [40, 70] }), leafMid2 = leafMaterial('foliage', '', 0.62, { out: [340, 400] }), bark = barkMaterial(), far = farLeafMaterial('canopy2', '', { in: [340, 400] })
   forms.forEach((f, i) => {
     const ms = sets[i]!
     if (!ms.length) return
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, r0: number, r1: number, cast: boolean) => { const o = instanced(geo, mat, ms, cast); o.receiveShadow = true; cullers.add(o, r1, false, r0); g.add(o) }
     add(f.near, leaf, 0, 70, true); add(f.wood, bark, 0, 75, true)
-    add(f.mid, leafMid, 40, 240, true); add(f.woodFar, bark, 75, 300, false)
-    add(f.far, far, 180, 1300, false)
+    add(f.mid, leafMid, 40, 240, true); add(f.mid, leafMid2, 240, 400, false); add(f.woodFar, bark, 75, 300, false)
+    add(f.far, far, 340, 1300, false)
   })
   return g
 }

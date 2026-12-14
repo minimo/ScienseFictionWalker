@@ -202,13 +202,21 @@ export interface PatchOpt {
   fragPars?: string; color?: string; rough?: string; normal?: string; emis?: string
   /** 直達光に掛ける GLSL 式 */
   direct?: string
+  /** 影の範囲（影の地図）の縁に近づくほど、本物の影を平均の当たり具合 SHADOW_EDGE.x へ寄せる（植物用）。
+   *  範囲の外の木だけが日なたになって白っぽく浮くのを防ぐ */
+  shadowEdge?: boolean
   lamps?: boolean; refl?: boolean; additive?: boolean
 }
+
+/** 影の範囲の外での植物の平均の当たり具合（x）と、縁から寄せ始める幅（y、影の地図の 0〜1 座標） */
+const G = globalThis as unknown as { __shadowEdge?: { value: THREE.Vector2 } }
+export const SHADOW_EDGE = (import.meta.dev && G.__shadowEdge) || { value: new THREE.Vector2(0.85, 0.2) }
+if (import.meta.dev) G.__shadowEdge = SHADOW_EDGE
 
 /** 標準マテリアルに大気・街灯・任意の GLSL を注入する */
 export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, U, o.uniforms || {})
+    Object.assign(s.uniforms, U, o.uniforms || {}, o.shadowEdge ? { uShadowEdge: SHADOW_EDGE } : {})
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uTime; ${o.vertPars || ''}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertPre || ''}`)
@@ -230,10 +238,18 @@ export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
       .replace('#include <fog_fragment>', o.additive
         ? '{ vec3 ins; gl_FragColor.rgb*=fogExt(vWP,ins); }'
         : '{ vec3 ins; vec3 ex=fogExt(vWP,ins); gl_FragColor.rgb=gl_FragColor.rgb*ex+ins*(1.-ex); }')
-    if (o.direct) {
-      f = f.replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
-        'getDirectionalLightInfo( directionalLight, directLight );',
-        `getDirectionalLightInfo( directionalLight, directLight ); directLight.color*=${o.direct};`))
+    if (o.direct || o.shadowEdge) {
+      let c = THREE.ShaderChunk.lights_fragment_begin
+      if (o.direct) c = c.replace('getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight ); directLight.color*=${o.direct};`)
+      if (o.shadowEdge) {
+        const line = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;'
+        if (!c.includes(line)) console.warn('shadowEdge: three の影の式が見つからない')
+        c = c.replace(line, `{ float sh=( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
+          vec2 q=vDirectionalShadowCoord[ i ].xy/vDirectionalShadowCoord[ i ].w; float e=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
+          directLight.color*=mix(uShadowEdge.x,sh,smoothstep(0.,uShadowEdge.y,e)); }`)
+        f = f.replace('#include <common>', '#include <common>\nuniform vec2 uShadowEdge;')
+      }
+      f = f.replace('#include <lights_fragment_begin>', c)
     }
     s.fragmentShader = f
   }

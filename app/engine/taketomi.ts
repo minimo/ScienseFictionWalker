@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch } from './atmosphere'
 import { M4, hipGeometry, simpleMat, tileMaterial } from './city'
 import { cullers } from './lod'
-import { FADE_PRE, FADE_V, type Fade, barkMaterial, fadeFrag, fadeKey, farLeafMaterial, fukugiModel, leafMaterial, shrubModel, treeModels } from './plants'
+import { FADE_PRE, FADE_V, LOD_BIAS, type Fade, barkMaterial, fadeFrag, fadeKey, farLeafMaterial, fukugiModel, leafMaterial, shrubModel, treeModels } from './plants'
 import { nearestRoad, roadGap, segs } from './roads'
 import { HOSHINOYA, HOSHI_POOL, TK_LINES, TK_PIERS } from './taketomi-data'
 import type { House } from './town'
@@ -119,23 +119,24 @@ function makeWalls() {
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
   add(box, stoneMaterial(), wall, 900, true)
   // 近景（葉の板）・中景（大きめの板）・遠景（かたまり）を距離で切り替える。境の前後では画素を混ぜて少しずつ入れ替える
-  const NF: Fade = { out: [36, 64] }, MF: Fade = { in: [36, 64], out: [125, 185] }, FF: Fade = { in: [125, 185] }
+  // 中景の板は 260 m あたりまで使い（その先の木は小さいので、かたまりにしても目立たない）、影を落とすのは 130 m まで
+  const NF: Fade = { out: [36, 64] }, MF: Fade = { in: [36, 64] }, MF2: Fade = { out: [240, 280] }, FF: Fade = { in: [240, 280] }
   // 葉の色味: 生け垣はふつうの緑、フクギは濃くつやのある緑、花木は赤い花びらをブーゲンビリアの赤紫・橙とハイビスカスの赤に塗り分ける
   const TS = 'diffuseColor.rgb*=mix(vec3(.85,.95,.8),vec3(1.05,1.,.85),vK);', TF = 'diffuseColor.rgb*=vec3(.5,.68,.45)*mix(.8,1.05,vK);'
   const TB = `{ float fl=smoothstep(.04,.16,diffuseColor.r-diffuseColor.g*1.3), L=dot(diffuseColor.rgb,vec3(.6,.3,.1));
     vec3 c=vK<.55?vec3(.78,.06,.42):vK<.8?vec3(.9,.36,.1):vec3(.85,.05,.08);
     diffuseColor.rgb=mix(diffuseColor.rgb,c*L*2.4,fl); }`
-  const bloomFar = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), {
-    key: 'tkbloom' + fadeKey(FF), vertPars: 'varying float vK;' + FADE_V, vertPre: FADE_PRE + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;' + FADE_V,
+  const bloomFar = patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, vertexColors: true }), {
+    key: 'tkbloom' + fadeKey(FF), shadowEdge: true, uniforms: { uLodBias: LOD_BIAS }, vertPars: 'varying float vK;' + FADE_V, vertPre: FADE_PRE + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;' + FADE_V,
     color: fadeFrag(FF) + `{ float f=smoothstep(.5,.68,vn(vWP.xz*3.3+vWP.y*2.7)*.75+vn(vWP.xz*11.+vWP.y*9.)*.35+.1*vK)*.85;
       vec3 fl=vK<.55?vec3(.40,.03,.16):vK<.8?vec3(.48,.13,.05):vec3(.45,.03,.03);
-      diffuseColor.rgb=mix(vec3(.094,.193,.037)*mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.7+.6*vn(vWP.xz*2.6)),fl*(.7+.5*vn(vWP.xz*9.)),f); }`,
+      diffuseColor.rgb=mix(vec3(.094,.193,.037)*vec3(1.10,1.06,1.12)*mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.7+.6*vn(vWP.xz*2.6)),fl*(.7+.5*vn(vWP.xz*9.)),f)*vColor.rgb; }`,
   })
-  type Mats = [THREE.Material, THREE.Material, THREE.Material]
+  type Mats = [THREE.Material, THREE.Material, THREE.Material, THREE.Material]
   const kinds: Record<'hedge' | 'flower' | 'fukugi', Mats> = {
-    hedge: [leafMaterial('tkshrub', TS, 0.62, NF), leafMaterial('tkshrub', TS, 0.62, MF), farLeafMaterial('tkhedge', TS, FF)],
-    flower: [leafMaterial('tkbloomleaf', TB, 0.62, NF), leafMaterial('tkbloomleaf', TB, 0.62, MF), bloomFar],
-    fukugi: [leafMaterial('tkfkleaf', TF, 0.66, NF), leafMaterial('tkfkleaf', TF, 0.66, MF), farLeafMaterial('tkfukugi', TF, FF)],
+    hedge: [leafMaterial('tkshrub', TS, 0.62, NF), leafMaterial('tkshrub', TS, 0.62, MF), leafMaterial('tkshrub', TS, 0.62, MF2), farLeafMaterial('tkhedge', TS, FF)],
+    flower: [leafMaterial('tkbloomleaf', TB, 0.62, NF), leafMaterial('tkbloomleaf', TB, 0.62, MF), leafMaterial('tkbloomleaf', TB, 0.62, MF2), bloomFar],
+    fukugi: [leafMaterial('tkfkleaf', TF, 0.66, NF), leafMaterial('tkfkleaf', TF, 0.66, MF), leafMaterial('tkfkleaf', TF, 0.66, MF2), farLeafMaterial('tkfukugi', TF, FF)],
   }
   const bark = barkMaterial(0xc8bfb0)
   // フクギは縦横同じ倍率で（高さ 4〜8 m）。幹には当たり判定
@@ -147,15 +148,15 @@ function makeWalls() {
     return new THREE.Matrix4().compose(p, q, new THREE.Vector3(k, k, k))
   })
   // 南東の林の木（市街の林と同じ 3 種の樹形）。遠景は樹冠のかたまりをなぞった粗い球。幹に当たり判定
-  const forms = treeModels(), flN = leafMaterial('foliage', '', 0.62, NF), flM = leafMaterial('foliage', '', 0.62, MF), fb = barkMaterial(), fFar = farLeafMaterial('tkforest', '', FF)
+  const forms = treeModels(), flN = leafMaterial('foliage', '', 0.62, NF), flM = leafMaterial('foliage', '', 0.62, MF), flM2 = leafMaterial('foliage', '', 0.62, MF2), fb = barkMaterial(), fFar = farLeafMaterial('tkforest', '', FF)
   forms.forEach((f, i) => {
     const ms = forest[i]!
     for (const m of ms) addCollider(m.elements[12]!, m.elements[14]!, 0.6, 0.6)
-    add(f.near, flN, ms, 64, true); add(f.wood, fb, ms, 64, true); add(f.mid, flM, ms, 185, true, 36); add(f.woodFar, fb, ms, 185, true, 64); add(f.lo, fFar, ms, 320, false, 125); add(f.lo0, fFar, ms, 1500, false, 320)
+    add(f.near, flN, ms, 64, true); add(f.wood, fb, ms, 64, true); add(f.mid, flM, ms, 130, true, 36); add(f.mid, flM2, ms, 280, false, 130); add(f.woodFar, fb, ms, 160, true, 64); add(f.lo0, fFar, ms, 1500, false, 240)
   })
   // 低木は 450 m より先は見えないので描かない
-  for (const [ms, P, [near, mid, far], rw, rf] of [[hedge, shrubModel('small'), kinds.hedge, 30, 450], [flower, shrubModel('flower', 1), kinds.flower, 30, 450], [trees, fukugiModel(), kinds.fukugi, 90, 1200]] as const) {
-    add(P.near, near, ms, 64, true); add(P.mid, mid, ms, 185, true, 36); add(P.far, far, ms, rf, false, 125); add(P.wood, bark, ms, rw, true)
+  for (const [ms, P, [near, mid, mid2, far], rw, rf] of [[hedge, shrubModel('small'), kinds.hedge, 30, 450], [flower, shrubModel('flower', 1), kinds.flower, 30, 450], [trees, fukugiModel(), kinds.fukugi, 90, 1200]] as const) {
+    add(P.near, near, ms, 64, true); add(P.mid, mid, ms, 130, true, 36); add(P.mid, mid2, ms, 280, false, 130); add(P.far, far, ms, rf, false, 240); add(P.wood, bark, ms, rw, true)
   }
   return g
 }

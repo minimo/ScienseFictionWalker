@@ -50,12 +50,17 @@ function leafTexture() {
  *  距離は木の根元までで、望遠のときは LOD の間引き（Culler）と同じく画角で縮める */
 export interface Fade { in?: [number, number]; out?: [number, number] }
 export const fadeKey = (f?: Fade) => (f ? `~${f.in?.join('-') ?? ''}~${f.out?.join('-') ?? ''}` : '')
-export const FADE_V = 'varying float vFd;'
-export const FADE_PRE = 'vFd=length((modelMatrix*vec4(instanceMatrix[3].xyz,1.)).xyz-cameraPosition)*atan(1./projectionMatrix[1][1])*2.08349;' // ×(画角[度] / 55)
+/** 切り替えの距離を (距離 × x + y) に置き換える（ふだんは (1, 0)。見た目を比べる試験で、どの距離でも同じ段の形を描かせる） */
+const G = globalThis as unknown as { __lodBias?: { value: THREE.Vector2 } }
+// 開発中は、モジュールが読み直されても同じものを使う（試験の操作が効くように）
+export const LOD_BIAS = (import.meta.dev && G.__lodBias) || { value: new THREE.Vector2(1, 0) }
+if (import.meta.dev) G.__lodBias = LOD_BIAS
+export const FADE_V = 'varying float vFd; uniform vec2 uLodBias;'
+export const FADE_PRE = 'vFd=length((modelMatrix*vec4(instanceMatrix[3].xyz,1.)).xyz-cameraPosition)*atan(1./projectionMatrix[1][1])*2.08349*uLodBias.x+uLodBias.y;' // ×(画角[度] / 55)
 export const fadeFrag = (f?: Fade) => !f ? '' : `{ float ig=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));${f.out ? `if(ig>1.-smoothstep(${f.out[0].toFixed(1)},${f.out[1].toFixed(1)},vFd)) discard;` : ''}${f.in ? `if(ig<=1.-smoothstep(${f.in[0].toFixed(1)},${f.in[1].toFixed(1)},vFd)) discard;` : ''} }`
 
 export const leafMaterial = (key = 'foliage', tint = '', roughness = 0.62, fade?: Fade) => patch(new THREE.MeshStandardMaterial({ map: leafTexture(), roughness, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.38, alphaToCoverage: true }), {
-  key: key + fadeKey(fade), lamps: true,
+  key: key + fadeKey(fade), lamps: true, shadowEdge: true, uniforms: fade ? { uLodBias: LOD_BIAS } : undefined,
   vertPars: 'varying float vK;' + (fade ? FADE_V : ''),
   vertPre: (fade ? FADE_PRE : '') + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071); { float ph=uTime*1.3+instanceMatrix[3].x*.4+instanceMatrix[3].z*.3; transformed.xz+=vec2(sin(ph+position.y),cos(ph*.8+position.x))*.011*position.y; transformed+=sin(uTime*3.1+position.x*5.+position.z*4.+ph)*.012*normal; }',
   fragPars: 'varying float vK;' + (fade ? FADE_V : ''),
@@ -65,9 +70,12 @@ export const leafMaterial = (key = 'foliage', tint = '', roughness = 0.62, fade?
 })
 /** 遠景の葉の材質（一つの球などに塗る）。近景の葉（leafMaterial）の見た目の平均に合わせる:
  *  葉の絵の平均色（線形、不透明部分）× 板の陰（平均 0.62）× 株ごとの色味（vK）× 大きなまだら。tint は leafMaterial に足した色味と同じものを渡す */
-export const farLeafMaterial = (key: string, tint = '', fade?: Fade) => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), {
-  key: key + fadeKey(fade), vertPars: 'varying float vK;' + (fade ? FADE_V : ''), vertPre: (fade ? FADE_PRE : '') + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;' + (fade ? FADE_V : ''),
-  color: fadeFrag(fade) + 'diffuseColor.rgb=vec3(.094,.193,.037)*mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.8+.45*vn(vWP.xz*.8+vWP.y*.7))*(.7+.6*vn(vWP.xz*2.6+vWP.y*2.1));' + tint,
+export const farLeafMaterial = (key: string, tint = '', fade?: Fade, gain = 'vec3(1.10,1.06,1.12)') => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, vertexColors: true }), {
+  key: key + fadeKey(fade), lamps: true, shadowEdge: true, uniforms: fade ? { uLodBias: LOD_BIAS } : undefined,
+  vertPars: 'varying float vK;' + (fade ? FADE_V : ''), vertPre: (fade ? FADE_PRE : '') + 'vK=fract(instanceMatrix[3].x*.137+instanceMatrix[3].z*.071);', fragPars: 'varying float vK;' + (fade ? FADE_V : ''),
+  color: fadeFrag(fade) + `diffuseColor.rgb=vec3(.094,.193,.037)*${gain}*vColor.rgb*mix(vec3(.58,.62,.52),vec3(.94,.84,.66),vK)*(.8+.45*vn(vWP.xz*.8+vWP.y*.7))*(.7+.6*vn(vWP.xz*2.6+vWP.y*2.1));` + tint,
+  // 近景の葉と同じく、逆光で透ける（板の陰の平均 0.62 を掛ける）
+  emis: '{ float tr=pow(max(dot(normalize(vWP-cameraPosition),uSunDir),0.),3.); totalEmissiveRadiance+=diffuseColor.rgb*vec3(.9,1.,.45)*uSunCol*tr*.62*.35; }',
 })
 export const barkMaterial = (tone = 0xffffff) => patch(new THREE.MeshStandardMaterial({ color: tone, roughness: 0.95 }), {
   key: 'bark', lamps: true,
@@ -121,10 +129,24 @@ export interface Tree { wood: THREE.BufferGeometry; woodFar: THREE.BufferGeometr
 type Lobe = [number, number, number, number, number]
 /** 遠景用: かたまりを凸凹の球にする */
 const blob = ([x, y, z, w, h]: Lobe, detail = 2) => {
-  const b = new THREE.IcosahedronGeometry(1, detail), p = b.attributes.position!
-  for (let i = 0; i < p.count; i++) { const k = 0.86 + 0.34 * vnoise(p.getX(i) * 2.6 + x * 5 + 40, p.getY(i) * 2.6 + p.getZ(i) * 1.9 + 40); p.setXYZ(i, x + p.getX(i) * w * k, y + p.getY(i) * h * k, z + p.getZ(i) * w * k) }
-  b.computeVertexNormals()
+  const b = new THREE.IcosahedronGeometry(1, detail), p = b.attributes.position!, n = b.attributes.normal!
+  for (let i = 0; i < p.count; i++) {
+    const ux = p.getX(i), uy = p.getY(i), uz = p.getZ(i), k = 0.86 + 0.34 * vnoise(ux * 2.6 + x * 5 + 40, uy * 2.6 + uz * 1.9 + 40)
+    p.setXYZ(i, x + ux * w * k, y + uy * h * k, z + uz * w * k)
+    // 法線は楕円体のなめらかな向き（面ごとの法線だと角張って見える）
+    const L = Math.hypot(ux / w, uy / h, uz / w)
+    n.setXYZ(i, ux / w / L, uy / h / L, uz / w / L)
+  }
   return b
+}
+/** 遠景の形: かたまりごとの球を寄せ、近景の葉の板と同じく下ほど暗くする（頂点色。平均が 1 になるようにそろえる） */
+const farShape = (lobes: Lobe[], detail = 2) => {
+  const g = mergeGeometries(lobes.map(l => blob(l, detail)))!, p = g.attributes.position!
+  const lowY = Math.min(...lobes.map(l => l[1] - l[4])), highY = Math.max(...lobes.map(l => l[1] + l[4]))
+  const ao = Array.from({ length: p.count }, (_, i) => 0.5 + 0.5 * Math.min(1, ((p.getY(i) - lowY) / (highY - lowY)) * 1.35))
+  const mean = ao.reduce((a, b) => a + b, 0) / ao.length
+  g.setAttribute('color', new THREE.Float32BufferAttribute(ao.flatMap(a => [a / mean, a / mean, a / mean]), 3))
+  return g
 }
 /** 樹形 3 種: 横に広がる木（気根つき）、縦長に茂る木、丸い木 */
 export function treeModels(): Tree[] {
@@ -144,7 +166,7 @@ export function treeModels(): Tree[] {
     }
     return {
       wood: mergeGeometries(wood)!, woodFar: limb([[0, -0.3, 0], [0.06, 1.5, 0.05], [0, 4, 0]], f.r * 1.3, f.r * 0.5, 3, 5),
-      near: cards(f.lobes, 620, f.size * 0.82, f.leaf, 11 + q), mid: cards(f.lobes, 190, f.size * 1.5, f.leaf, 21 + q), far: mergeGeometries(f.lobes.map(l => blob(l)))!, lo: mergeGeometries(f.lobes.map(l => blob(l, 1)))!, lo0: mergeGeometries(f.lobes.map(l => blob(l, 0)))!,
+      near: cards(f.lobes, 620, f.size * 0.82, f.leaf, 11 + q), mid: cards(f.lobes, 190, f.size * 1.5, f.leaf, 21 + q), far: farShape(f.lobes), lo: farShape(f.lobes, 1), lo0: farShape(f.lobes, 0),
     }
   })
 }
@@ -162,7 +184,7 @@ export function shrubModel(kind: 'small' | 'flower', seed = 0): Plant {
     const a = r() * 6.28
     wood.push(limb([[Math.cos(a) * 0.08, -0.15, Math.sin(a) * 0.08], [x * 0.35 + Math.cos(a) * 0.1, y * 0.4, z * 0.35 + Math.sin(a) * 0.1], [x * 0.85, y * 0.95, z * 0.85]], 0.03, 0.01, 4, 4))
   }
-  return { near: cards(lobes, 230, 0.62, kind, 31 + seed), mid: cards(lobes, 70, 1.0, kind, 41 + seed), far: mergeGeometries(lobes.map(l => blob(l, 0)))!, wood: merged(wood) }
+  return { near: cards(lobes, 230, 0.62, kind, 31 + seed), mid: cards(lobes, 70, 1.0, kind, 41 + seed), far: farShape(lobes.slice(0, 3), 0), wood: merged(wood) }
 }
 
 /** フクギ（高さ 6 m ほど）: まっすぐな幹に、厚くつやのある葉が卵形の縦長の樹冠をつくる。屋敷を囲む防風林の木 */
@@ -174,7 +196,7 @@ export function fukugiModel(): Plant {
     const y = 1.1 + k * 0.33, a = k * 2.4 + r() * 0.5, L = 0.65 + r() * 0.5 - k * 0.025
     wood.push(limb([[0, y, 0], [Math.cos(a) * L * 0.5, y + 0.15, Math.sin(a) * L * 0.5], [Math.cos(a) * L, y + 0.45, Math.sin(a) * L]], 0.05 - k * 0.002, 0.012, 4, 4))
   }
-  return { near: cards(lobes, 760, 0.95, 'broad', 51), mid: cards(lobes, 230, 1.6, 'broad', 52), far: mergeGeometries(lobes.map(l => blob(l, 0)))!, wood: merged(wood) }
+  return { near: cards(lobes, 760, 0.95, 'broad', 51), mid: cards(lobes, 230, 1.6, 'broad', 52), far: farShape(lobes.slice(0, 5), 0), wood: merged(wood) }
 }
 
 /** 低木（半径 1 のかたまり）。生け垣に並べて使う */

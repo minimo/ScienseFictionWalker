@@ -26,7 +26,7 @@ import { Fleet } from './ships/fleet'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
-import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makePortTexture, makeTaketomiTexture, makeTerrain, makeWater, updateGrass } from './terrain'
+import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makePortTexture, makeTaketomiTexture, makeTerrain, makeWater, releaseSurface, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight, lineBand } from './world'
 import { Stations } from './station'
 
@@ -214,6 +214,8 @@ export class Engine {
     this.pmrem = new THREE.PMREMGenerator(this.r)
     const glow = new GlowField()
     progress('石垣島を造成中', 0.12); await next()
+    // 建物の足元は、描いている地形の面に合わせる（先に地形を作る）
+    const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra), terrain = makeTerrain([...spots, TAKETOMI])
     const { group: houses, yards, density, houses: list } = makeBuildings(glow), terminal = makeTerminal(glow), buses = makeBusTerminal(glow), crossing = (this.crossing = makeCrossing(glow)), market = makeMarket(glow), hall = makeCityHall(glow), stations = (this.stations = new Stations(glow))
     const roads = makeRoadTextures(), { lamps, texture } = placeLamps(density)
     U.uRoadG.value = roads.grid; U.uRoadL.value = roads.list; U.uLamp.value = texture
@@ -221,8 +223,6 @@ export class Engine {
     U.uCoastK.value = makeKabiraTexture()
     U.uTake.value = makeTaketomiTexture()
     U.uPort.value = makePortTexture()
-    const spots = VIEWS.filter(v => !v.alt && !v.tram && !v.extra)
-    const terrain = makeTerrain([...spots, TAKETOMI])
     const v2 = VIEWS[1]!
     const grass = (this.grass = makeGrass(v2.x, v2.z - 6))
     this.water = makeWater()
@@ -230,6 +230,7 @@ export class Engine {
     progress('港町と集落を建設中', 0.3); await next()
     const details = makeDetails(list, lamps), airport = (this.airport = makeAirport(glow))
     s.add(houses, details, airport, terminal, buses, crossing.group, market, hall, stations.group, makeStreetProps(glow, lamps), makeKabira(), makeTaketomi(), makeTkPort(glow), this.ferries.group, makeTkHouses(list), makeTrees([...spots.map(v => ({ x: v.x, z: v.z, r: 1100, n: 2600 })), { x: -900, z: 1100, r: 2000, n: 5000 }, { ...TAKETOMI, r: 1500, n: 6000 }]))
+    releaseSurface()
     progress('星間連絡船を建造中', 0.45); await next()
     this.fleet = new Fleet()
     s.add(this.fleet.group)

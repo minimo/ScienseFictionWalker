@@ -83,7 +83,7 @@ const marketStair = (x: number, z: number) => {
   return u < q.u0 || u > q.u1 || v > q.v0 || v < q.v1 - q.land ? 0 : Math.min(1, (q.v0 - v) / (q.v0 - q.v1)) * q.h
 }
 /** 施設の駐車場に停める車 */
-export const PARKED: { x: number; z: number; a: number }[] = []
+export const PARKED: { x: number; z: number; a: number; /** 地面の高さ（省くと height()） */ y?: number }[] = []
 /** 旧市役所の正面中央と向き（+v = 南の外側、u = 正面から見て右） */
 export const HALL = { x: 141.7, z: 319.55, ry: Math.atan2(-0.214, -0.977) }
 /** 玄関前の基壇。v1 から南へ石段 1.75m */

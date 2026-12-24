@@ -169,6 +169,12 @@ function groundMaterial() {
   })
 }
 
+/** 描いている地形の面の高さ。格子の間は三角形で張るので、斜面では height() と数十 cm から数 m ずれる。
+ *  makeTerrain のあと、建物の足元を合わせる間だけ使う（releaseSurface のあとは height() と同じ） */
+let surf: ((x: number, z: number) => number) | null = null
+export const surfaceY = (x: number, z: number) => (surf ? surf(x, z) : height(x, z))
+export const releaseSurface = () => { surf = null }
+
 /** 島全体。海岸と focus（視点）のまわりだけ細かい四分木の格子にし、市街は海岸線に沿った格子を重ねる */
 export function makeTerrain(focus: { x: number; z: number }[]) {
   const g = new THREE.Group()
@@ -241,6 +247,30 @@ export function makeTerrain(focus: { x: number; z: number }[]) {
     }
     return idx
   })
+  const leafAt = new Set<number>()
+  for (const l of leaves) for (const [i, j, n] of l as [number, number, number][]) leafAt.add((j * W + i) * 16 + Math.log2(n))
+  surf = (x, z) => {
+    const ds = z - shore(x), y = height(x, z)
+    if (x > TOWN.x0 && x < TOWN.x1 && ds > -260 && ds < TOWN.depth) return y // 市街の格子が上に載る所
+    for (let k = 0; k <= Math.log2(ROOT); k++) {
+      const n = 1 << k, i = Math.floor((x - X0) / U0 / n) * n, j = Math.floor((z - Z0) / U0 / n) * n
+      if (!leafAt.has((j * W + i) * 16 + k)) continue
+      // 描画と同じ張り方で、点を含む三角形を探す
+      const ring: number[] = []
+      const edge = (a: number, b: number, di: number, dj: number) => { for (let q = 0; q < n; q++) { const v = verts.get((b + dj * q) * W + a + di * q); if (v !== undefined) ring.push(v) } }
+      edge(i, j, 0, 1); edge(i, j + n, 1, 0); edge(i + n, j + n, 0, -1); edge(i + n, j, -1, 0)
+      const tri = (a: number, b: number, c: number) => {
+        const ax = pos[a * 3]!, az = pos[a * 3 + 2]!, bx = pos[b * 3]!, bz = pos[b * 3 + 2]!, cx = pos[c * 3]!, cz = pos[c * 3 + 2]!
+        const D = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz), u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / D, v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / D, w = 1 - u - v
+        return u < -1e-5 || v < -1e-5 || w < -1e-5 ? undefined : u * pos[a * 3 + 1]! + v * pos[b * 3 + 1]! + w * pos[c * 3 + 1]!
+      }
+      if (ring.length === 4) return tri(ring[0]!, ring[1]!, ring[3]!) ?? tri(ring[3]!, ring[1]!, ring[2]!) ?? y
+      const c = verts.get((j + n / 2) * W + i + n / 2)!
+      for (let q = 0; q < ring.length; q++) { const h = tri(c, ring[q]!, ring[(q + 1) % ring.length]!); if (h !== undefined) return h }
+      return y
+    }
+    return y
+  }
   const all = new THREE.BufferGeometry()
   all.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
   all.setIndex(tiles.flat())

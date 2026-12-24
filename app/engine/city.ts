@@ -78,12 +78,56 @@ export function hipGeometry() {
   return q
 }
 
-/** 赤瓦と漆喰の屋根 */
+/** 寄棟屋根をまとめて 1 つのメッシュにする。ms は底面 1×1・高さ 1 の箱を置く行列（hipGeometry と同じ）。
+ *  長い方の向きに棟を通し、四方の勾配をそろえる。軒の厚みと軒裏、ridge なら棟と隅棟の漆喰も付ける */
+export function hipRoofs(ms: THREE.Matrix4[], mat: THREE.Material, ridge: boolean) {
+  const pos: number[] = [], kind: number[] = [], V = THREE.Vector3, p = new V(), q = new THREE.Quaternion(), s = new V()
+  const tri = (k: number, ...v: THREE.Vector3[]) => { for (const o of v) { pos.push(o.x, o.y, o.z); kind.push(k) } }
+  const quad = (k: number, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3) => { tri(k, a, b, c); tri(k, a, c, d) }
+  const up = new V(0, 1, 0)
+  /** 断面が台形の棒（棟の漆喰） */
+  const bar = (a: THREE.Vector3, b: THREE.Vector3, w: number, h: number) => {
+    const n = new V().crossVectors(b.clone().sub(a), up).normalize(), L = (o: THREE.Vector3, k: number, y: number) => o.clone().addScaledVector(n, k).setY(o.y + y)
+    const [a0, a1, a2, a3] = [L(a, -w, -0.06), L(a, -w * 0.55, h), L(a, w * 0.55, h), L(a, w, -0.06)], [b0, b1, b2, b3] = [L(b, -w, -0.06), L(b, -w * 0.55, h), L(b, w * 0.55, h), L(b, w, -0.06)]
+    quad(1, a0!, a1!, b1!, b0!); quad(1, a1!, a2!, b2!, b1!); quad(1, a2!, a3!, b3!, b2!); quad(1, a3!, a2!, a1!, a0!)
+  }
+  for (const m of ms) {
+    m.decompose(p, q, s)
+    const at = (x: number, y: number, z: number) => new V(x, y, z).applyQuaternion(q).add(p), W = s.x / 2, D = s.z / 2, H = s.y, r = Math.max(W, D) - Math.min(W, D), wide = W >= D, T = 0.13
+    const c = [at(-W, 0, D), at(W, 0, D), at(W, 0, -D), at(-W, 0, -D)] as const, e = [at(-W, -T, D), at(W, -T, D), at(W, -T, -D), at(-W, -T, -D)] as const
+    const A = wide ? at(-r, H, 0) : at(0, H, r), B = wide ? at(r, H, 0) : at(0, H, -r) // 棟の両端
+    if (wide) { quad(0, c[0], c[1], B, A); quad(0, c[2], c[3], A, B); tri(0, c[1], c[2], B); tri(0, c[3], c[0], A) }
+    else { quad(0, c[1], c[2], B, A); quad(0, c[3], c[0], A, B); tri(0, c[0], c[1], A); tri(0, c[2], c[3], B) }
+    for (let i = 0; i < 4; i++) quad(1, e[i]!, e[(i + 1) % 4]!, c[(i + 1) % 4]!, c[i]!)
+    quad(1, e[3], e[2], e[1], e[0])
+    if (!ridge) continue
+    if (r > 0.1) bar(A, B, 0.17, 0.16)
+    for (const [i, t] of (wide ? [[0, A], [1, B], [2, B], [3, A]] : [[0, A], [1, A], [2, B], [3, B]]) as [number, THREE.Vector3][]) bar(c[i]!, t, 0.12, 0.09)
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aK', new THREE.Float32BufferAttribute(kind, 1))
+  g.computeVertexNormals()
+  const o = new THREE.Mesh(g, mat)
+  o.castShadow = o.receiveShadow = true
+  return o
+}
+
+/** 赤瓦と漆喰の屋根。丸い男瓦の列と平らな女瓦、瓦の継ぎ目に塗った漆喰、黒ずみ。aK = 1 は漆喰と軒の面 */
 export const tileMaterial = () => patch(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), {
-  key: 'tile',
-  color: `{ vec3 n=normalize(cross(dFdx(vWP),dFdy(vWP))); vec2 t=normalize(vec2(-n.z,n.x)+1e-4); float u=dot(vWP.xz,t)/.28, fw=fwidth(u), v=vWP.y/.14;
-    float rib=smoothstep(.0,.35,abs(fract(u)-.5)); rib=mix(rib,.6,smoothstep(.3,.8,fw));
-    diffuseColor.rgb=mix(vec3(.46,.40,.35),vec3(.30,.085,.045)*(.75+.5*h21(floor(vec2(u,v)))*smoothstep(.8,.3,fw)+.1),.35+.65*rib)*(.8+.3*vn(vWP.xz*.6)); }`,
+  key: 'tile', lamps: true,
+  vertPars: 'attribute float aK; varying float vK;', vert: 'vK=aK;',
+  fragPars: 'varying float vK; vec3 tN;',
+  color: `{ vec3 n=normalize(cross(dFdx(vWP),dFdy(vWP))); if(dot(n,cameraPosition-vWP)<0.) n=-n; tN=vec3(0.);
+    float mold=smoothstep(.45,.85,vn(vWP.xz*.45)*.5+vn(vWP.xz*2.3+vWP.y)*.35+vn(vWP.xz*9.)*.15);
+    if(vK>.5||n.y<.25) diffuseColor.rgb=vec3(.60,.58,.53)*(.86+.2*vn(vWP.xz*3.+vWP.y*5.))*mix(vec3(1.),vec3(.42,.41,.37),mold*.8);
+    else {
+      vec2 t=normalize(vec2(-n.z,n.x)+1e-4); float u=dot(vWP.xz,t)/.27, v=vWP.y/max(length(n.xz),.05)/.25, fw=max(fwidth(u),fwidth(v)), nr=smoothstep(.75,.2,fw);
+      float a=(fract(u)-.5)*2., cov=1.-smoothstep(.50,.50+fw+.04,abs(a)); vec2 id=vec2(floor(u),floor(v+(cov>.5?0.:.5))); float h=h21(id+31.);
+      vec3 red=mix(vec3(.27,.085,.045),vec3(.43,.175,.10),h)*mix(.62,1.,cov); red*=1.-.45*smoothstep(.42,.56,abs(a))*(1.-smoothstep(.56,.75,abs(a))); // 女瓦は男瓦の陰
+      float fv=fract(v), mor=cov*smoothstep(.78,.84,fv); red=mix(red,vec3(.58,.55,.49)*(.8+.3*h),mor*.8); // 継ぎ目の漆喰
+      vec3 c=mix(vec3(.315,.14,.092),red,nr); c*=mix(vec3(1.),vec3(.40,.38,.35),mold*.75); diffuseColor.rgb=c*(.9+.2*vn(vWP.xz*.6));
+      tN=(vec3(t.x,0.,t.y)*clamp(a/.52,-1.,1.)*cov*.85+vec3(0.,1.,0.)*(mor-.3)*.12)*nr; } }`,
+  normal: 'normal=normalize(normal+mat3(viewMatrix)*tN);',
 })
 
 /** 亜熱帯の林。spots のまわりに木立を散らす */

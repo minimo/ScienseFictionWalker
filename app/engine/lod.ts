@@ -13,10 +13,10 @@ class Culler {
   /** 動かない群れの全体の範囲 */
   private ball?: THREE.Sphere
   n: number
-  constructor(public im: THREE.InstancedMesh, public radius: number, public dynamic: boolean, public min = 0) {
+  constructor(public im: THREE.InstancedMesh, public radius: number, public dynamic: boolean, public min = 0, same?: Culler) {
     this.n = im.count
-    this.src = new Float32Array(im.instanceMatrix.array)
-    if (im.instanceColor) this.col = new Float32Array(im.instanceColor.array)
+    this.src = same?.src ?? new Float32Array(im.instanceMatrix.array)
+    if (im.instanceColor) this.col = same?.col ?? new Float32Array(im.instanceColor.array)
     const s = im.geometry.attributes.aS
     if (s) this.seed = new Float32Array(s.array)
     im.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
@@ -57,9 +57,9 @@ class Culler {
 
 export class Cullers {
   list: Culler[] = []
-  /** min より近いものも外す（近距離用の精細な形と切り替える） */
-  add(im: THREE.InstancedMesh, radius: number, dynamic = false, min = 0) {
-    const c = new Culler(im, radius, dynamic, min)
+  /** min より近いものも外す（近距離用の精細な形と切り替える）。same は同じ並びの群れで、元の行列と色を共有する */
+  add(im: THREE.InstancedMesh, radius: number, dynamic = false, min = 0, same?: Culler) {
+    const c = new Culler(im, radius, dynamic, min, same)
     this.list.push(c)
     return c
   }

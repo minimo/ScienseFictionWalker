@@ -4,7 +4,7 @@ import { patch, type GlowField } from './atmosphere'
 import { lid, parts, walls, type P2, type Part } from './buildings'
 import { BUS, carMaterial, makeCar } from './cars'
 import { M4, glowMat, hipGeometry, instanced, paveMaterial, simpleMat, tileMaterial } from './city'
-import { townMaterial } from './town'
+import { townMaterial } from './facade'
 import { FERRY, ferryParts } from './ferry'
 import { DOCK, DOCKS, PIER, QUAY, QUAY_RY, STREET_Y, addCollider, height, quaySouth } from './world'
 

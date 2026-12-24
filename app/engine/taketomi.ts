@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patch } from './atmosphere'
-import { M4, hipGeometry, simpleMat, tileMaterial } from './city'
+import { M4, hipRoofs, simpleMat, tileMaterial } from './city'
+import { surfaceY } from './terrain'
 import { cullers } from './lod'
 import { FADE_PRE, FADE_V, LOD_BIAS, type Fade, barkMaterial, fadeFrag, fadeKey, farLeafMaterial, fukugiModel, leafMaterial, shrubModel, treeModels } from './plants'
 import { nearestRoad, roadGap, segs } from './roads'
@@ -106,21 +107,35 @@ function makeWalls() {
   hoshinoyaGreen(r, hedge, fukugi, flower)
   const forest: THREE.Matrix4[][] = [[], [], []]
   aiyaruForest(r, hedge, fukugi, forest)
-  const g = new THREE.Group()
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number, shadow: boolean, r0 = 0) => {
-    if (!ms.length) return
-    const o = new THREE.InstancedMesh(geo, mat, ms.length)
-    ms.forEach((m, i) => o.setMatrixAt(i, m))
-    o.castShadow = shadow; o.receiveShadow = true
-    o.computeBoundingSphere()
-    cullers.add(o, r1, false, r0)
-    g.add(o)
-  }
-  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
-  add(box, stoneMaterial(), wall, 900, true)
+  const g = new THREE.Group(), add = adder(g)
+  add(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), stoneMaterial(), wall, 900, true)
+  plantSets(g, { hedge, flower, fukugi })
+  // 南東の林の木（市街の林と同じ 3 種の樹形）。遠景は樹冠のかたまりをなぞった粗い球。幹に当たり判定
+  const forms = treeModels(), flN = leafMaterial('foliage', '', 0.62, NF), flM = leafMaterial('foliage', '', 0.62, MF), flM2 = leafMaterial('foliage', '', 0.62, MF2), fb = barkMaterial(), fFar = farLeafMaterial('tkforest', '', FF)
+  forms.forEach((f, i) => {
+    const ms = forest[i]!
+    for (const m of ms) addCollider(m.elements[12]!, m.elements[14]!, 0.6, 0.6)
+    add(f.near, flN, ms, 64, true); add(f.wood, fb, ms, 64, true); add(f.mid, flM, ms, 130, true, 36); add(f.mid, flM2, ms, 280, false, 130); add(f.woodFar, fb, ms, 160, true, 64); add(f.lo0, fFar, ms, 1500, false, 240)
+  })
+  return g
+}
+
+const shared = new WeakMap<THREE.Matrix4[], ReturnType<typeof cullers.add>>()
+/** 群れを、距離 r0–r1 の間だけ描くインスタンスとして g に足す */
+const adder = (g: THREE.Group) => (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number, shadow: boolean, r0 = 0) => {
+  if (!ms.length) return
+  const o = new THREE.InstancedMesh(geo, mat, ms.length)
+  ms.forEach((m, i) => o.setMatrixAt(i, m))
+  o.castShadow = shadow; o.receiveShadow = true
+  o.computeBoundingSphere()
+  shared.set(ms, cullers.add(o, r1, false, r0, shared.get(ms))) // 遠近の組で元の行列を共有する
+  g.add(o)
+}
+const NF: Fade = { out: [36, 64] }, MF: Fade = { in: [36, 64] }, MF2: Fade = { out: [240, 280] }, FF: Fade = { in: [240, 280] }
+let plantKit: ReturnType<typeof makePlantKit> | undefined
+function makePlantKit() {
   // 近景（葉の板）・中景（大きめの板）・遠景（かたまり）を距離で切り替える。境の前後では画素を混ぜて少しずつ入れ替える
   // 中景の板は 260 m あたりまで使い（その先の木は小さいので、かたまりにしても目立たない）、影を落とすのは 130 m まで
-  const NF: Fade = { out: [36, 64] }, MF: Fade = { in: [36, 64] }, MF2: Fade = { out: [240, 280] }, FF: Fade = { in: [240, 280] }
   // 葉の色味: 生け垣はふつうの緑、フクギは濃くつやのある緑、花木は赤い花びらをブーゲンビリアの赤紫・橙とハイビスカスの赤に塗り分ける
   const TS = 'diffuseColor.rgb*=mix(vec3(.85,.95,.8),vec3(1.05,1.,.85),vK);', TF = 'diffuseColor.rgb*=vec3(.5,.68,.45)*mix(.8,1.05,vK);'
   const TB = `{ float fl=smoothstep(.04,.16,diffuseColor.r-diffuseColor.g*1.3), L=dot(diffuseColor.rgb,vec3(.6,.3,.1));
@@ -138,7 +153,11 @@ function makeWalls() {
     flower: [leafMaterial('tkbloomleaf', TB, 0.62, NF), leafMaterial('tkbloomleaf', TB, 0.62, MF), leafMaterial('tkbloomleaf', TB, 0.62, MF2), bloomFar],
     fukugi: [leafMaterial('tkfkleaf', TF, 0.66, NF), leafMaterial('tkfkleaf', TF, 0.66, MF), leafMaterial('tkfkleaf', TF, 0.66, MF2), farLeafMaterial('tkfukugi', TF, FF)],
   }
-  const bark = barkMaterial(0xc8bfb0)
+  return { kinds, bark: barkMaterial(0xc8bfb0), hedge: shrubModel('small'), flower: shrubModel('flower', 1), fukugi: fukugiModel() }
+}
+/** 生け垣・花木・フクギを、近景から遠景まで描き分けて g に足す（竹富の集落と、石垣島の家の庭） */
+export function plantSets(g: THREE.Group, { hedge, flower, fukugi }: { hedge: THREE.Matrix4[]; flower: THREE.Matrix4[]; fukugi: THREE.Matrix4[] }) {
+  const K = (plantKit ??= makePlantKit()), add = adder(g)
   // フクギは縦横同じ倍率で（高さ 4〜8 m）。幹には当たり判定
   const trees = fukugi.map(m => {
     const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3()
@@ -147,18 +166,10 @@ function makeWalls() {
     addCollider(p.x, p.z, 0.5 * k, 0.5 * k)
     return new THREE.Matrix4().compose(p, q, new THREE.Vector3(k, k, k))
   })
-  // 南東の林の木（市街の林と同じ 3 種の樹形）。遠景は樹冠のかたまりをなぞった粗い球。幹に当たり判定
-  const forms = treeModels(), flN = leafMaterial('foliage', '', 0.62, NF), flM = leafMaterial('foliage', '', 0.62, MF), flM2 = leafMaterial('foliage', '', 0.62, MF2), fb = barkMaterial(), fFar = farLeafMaterial('tkforest', '', FF)
-  forms.forEach((f, i) => {
-    const ms = forest[i]!
-    for (const m of ms) addCollider(m.elements[12]!, m.elements[14]!, 0.6, 0.6)
-    add(f.near, flN, ms, 64, true); add(f.wood, fb, ms, 64, true); add(f.mid, flM, ms, 130, true, 36); add(f.mid, flM2, ms, 280, false, 130); add(f.woodFar, fb, ms, 160, true, 64); add(f.lo0, fFar, ms, 1500, false, 240)
-  })
   // 低木は 450 m より先は見えないので描かない
-  for (const [ms, P, [near, mid, mid2, far], rw, rf] of [[hedge, shrubModel('small'), kinds.hedge, 30, 450], [flower, shrubModel('flower', 1), kinds.flower, 30, 450], [trees, fukugiModel(), kinds.fukugi, 90, 1200]] as const) {
-    add(P.near, near, ms, 64, true); add(P.mid, mid, ms, 130, true, 36); add(P.mid, mid2, ms, 280, false, 130); add(P.far, far, ms, rf, false, 240); add(P.wood, bark, ms, rw, true)
+  for (const [ms, P, [near, mid, mid2, far], rw, rf] of [[hedge, K.hedge, K.kinds.hedge, 30, 450], [flower, K.flower, K.kinds.flower, 30, 450], [trees, K.fukugi, K.kinds.fukugi, 90, 1200]] as const) {
+    add(P.near, near, ms, 64, true); add(P.mid, mid, ms, 130, true, 36); add(P.mid, mid2, ms, 280, false, 130); add(P.far, far, ms, rf, false, 240); add(P.wood, K.bark, ms, rw, true)
   }
-  return g
 }
 
 /** 赤山丘から最寄りの道へ向かう向き（公園の入口と塔の階段をそちらへ向ける） */
@@ -337,11 +348,11 @@ function tkHouseDetails(houses: House[]) {
     const tx = R.wide ? c : s, tz = R.wide ? -s : c
     const hd = (R.wide ? b.d : b.w) / 2, L = R.wide ? b.w : b.d, Dn = (R.wide ? R.D : R.W) / 2, Ln = (R.wide ? R.W : R.D) / 2
     // 屋根の下面の高さ（寄棟の 4 面のうち低い方）
-    const roofY = (q: number, u: number) => R.y + R.H * Math.min(1 - Math.abs(q) / Dn, 1 - Math.abs(u) / Ln) - 0.06
+    const Sn = Math.min(Dn, Ln), roofY = (q: number, u: number) => R.y + (R.H * Math.min(Dn - Math.abs(q), Ln - Math.abs(u), Sn)) / Sn - 0.06
     // アマハジの柱: 壁から 1.7 m 出たところに、柱間 2 m 以下で並べる
     const nP = Math.max(2, Math.ceil(L / 2) + 1), q = hd + 1.7 - AMAHAJI / 2
     for (let i = 0; i < nP; i++) {
-      const u = -L / 2 + (L * i) / (nP - 1), x = R.rx + R.nx * q + tx * u, z = R.rz + R.nz * q + tz * u, y = height(x, z)
+      const u = -L / 2 + (L * i) / (nP - 1), x = R.rx + R.nx * q + tx * u, z = R.rz + R.nz * q + tz * u, y = surfaceY(x, z)
       const top = roofY(q, u)
       if (top - y < 1.8) continue
       post.push(M4(x, y - 0.1, z, 0.13, top - y + 0.1, 0.13, b.ry))
@@ -349,13 +360,12 @@ function tkHouseDetails(houses: House[]) {
     }
     // 縁側: 壁沿いの低い板の床
     const fx = b.x + R.nx * (hd + 0.45), fz = b.z + R.nz * (hd + 0.45)
-    floor.push(M4(fx, height(fx, fz) + 0.32, fz, R.wide ? L - 0.4 : 0.9, 0.1, R.wide ? 0.9 : L - 0.4, b.ry))
-    // 隅棟の漆喰（四隅から頂へ）
-    const apex = new V(R.rx, R.y + R.H, R.rz)
-    for (const [a, e] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
-      const lx = (a * R.W) / 2, lz = (e * R.D) / 2
-      ridge.push(beam(new V(R.rx + lx * c + lz * s, R.y + 0.03, R.rz - lx * s + lz * c), apex, 0.13))
-    }
+    floor.push(M4(fx, Math.max(surfaceY(fx, fz), b.hi) + 0.32, fz, R.wide ? L - 0.4 : 0.9, 0.1, R.wide ? 0.9 : L - 0.4, b.ry))
+    // 棟と隅棟の漆喰（四隅から棟の端へ）
+    const rl = (Math.max(R.W, R.D) - Math.min(R.W, R.D)) / 2, wide = R.W >= R.D
+    const at = (lx: number, lz: number, y: number) => new V(R.rx + lx * c + lz * s, y, R.rz - lx * s + lz * c), end = (a: number, e: number) => at(wide ? a * rl : 0, wide ? 0 : e * rl, R.y + R.H)
+    for (const [a, e] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) ridge.push(beam(at((a * R.W) / 2, (e * R.D) / 2, R.y + 0.03), end(a, e), 0.13))
+    if (rl > 0.1) ridge.push(beam(end(-1, -1), end(1, 1), 0.2))
     // シーサー: 表の面の上の方に、外を向いて座る（9 割ほどの家）
     const hh = ((Math.imul(Math.round(b.x * 10), 2654435761) ^ Math.imul(Math.round(b.z * 10), 40503)) >>> 0) / 4294967296
     if (hh < 0.9) {
@@ -383,7 +393,7 @@ function tkHouseDetails(houses: House[]) {
 }
 
 /** シーサー（瓦と漆喰で作った屋根の獅子）。高さ 0.55 m、+z を向いて座る */
-function shisaGeometry() {
+export function shisaGeometry() {
   const p: THREE.BufferGeometry[] = []
   const B = (sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0) => p.push(new THREE.BoxGeometry(sx, sy, sz).rotateX(rx).translate(x, y, z).toNonIndexed())
   B(0.34, 0.08, 0.4, 0, 0.04, 0) // 漆喰の台
@@ -413,18 +423,19 @@ const villaList = () => HOSHINOYA.map(([x, z, w, d, ry]) => ({ x: x!, z: z!, w: 
 const GARDEN = 2.2
 
 function makeHoshinoya() {
-  const g = new THREE.Group(), body: THREE.Matrix4[] = [], roof: THREE.Matrix4[] = [], houses: House[] = []
+  const g = new THREE.Group(), body: THREE.Matrix4[] = [], roof: THREE.Matrix4[] = [], foot: THREE.Matrix4[] = [], houses: House[] = []
   for (const v of villaList()) {
     const c = Math.cos(v.ry), s = Math.sin(v.ry)
-    const ys = ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]) => height(v.x + (a * v.w * c + b * v.d * s) / 2, v.z + (-a * v.w * s + b * v.d * c) / 2))
-    const lo = Math.min(...ys) - 0.3, hi = Math.max(...ys), h = v.big ? 4.2 : 3.1
-    body.push(M4(v.x, lo, v.z, v.w, hi - lo + h, v.d, v.ry))
+    const ys = ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]) => surfaceY(v.x + (a * v.w * c + b * v.d * s) / 2, v.z + (-a * v.w * s + b * v.d * c) / 2))
+    const lo = Math.min(...ys) - 0.5, hi = Math.max(...ys), h = v.big ? 4.2 : 3.1
+    body.push(M4(v.x, hi - 0.05, v.z, v.w, h + 0.05, v.d, v.ry)) // 縁の下と戸の高さは、敷地の一番高い所を基準にする
+    if (hi - lo > 0.6) foot.push(M4(v.x, lo, v.z, v.w + 0.5, hi - lo + 0.02, v.d + 0.5, v.ry))
     addCollider(v.x, v.z, v.w, v.d, v.ry)
     // 大きい棟（フロント・食事処）は勾配をゆるくして、軒を回すだけにする
     if (v.big) roof.push(M4(v.x, hi + h, v.z, v.w + 2.4, Math.min(v.w, v.d) * 0.2, v.d + 2.4, v.ry))
     else {
       roof.push(tkRoof(v.x, v.z, v.w, v.d, v.ry, hi + h).m)
-      houses.push({ x: v.x, z: v.z, w: v.w, d: v.d, ry: v.ry, lo, hi, h, s: [0, 0, 0, 0], hip: true })
+      houses.push({ x: v.x, z: v.z, w: v.w, d: v.d, ry: v.ry, lo, hi, fl: hi, h, s: [0, 0, 0, 0], hip: true })
     }
   }
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, ms: THREE.Matrix4[], r1: number) => {
@@ -435,8 +446,10 @@ function makeHoshinoya() {
     cullers.add(o, r1)
     g.add(o)
   }
-  add(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), tkHouseMaterial(), body, 2500)
-  add(hipGeometry(), tileMaterial(), roof, 4000)
+  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+  add(box, tkHouseMaterial(), body, 2500)
+  if (foot.length) add(box, pierConcrete(), foot, 900)
+  g.add(hipRoofs(roof, tileMaterial(), false))
   g.add(tkHouseDetails(houses), makePool())
   return g
 }

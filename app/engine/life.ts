@@ -134,9 +134,9 @@ export class Life {
     const tint = (t: number) => new THREE.Color(CARS[t]!.kind === 'truck' ? (r() < 0.85 ? 0xe4e4e0 : 0x9b9fa3) : CARS[t]!.kind === 'taxi' ? [0x14161a, 0xe4e4e0, 0x24476b][Math.floor(r() * 3)]! : pal[Math.floor(r() * pal.length)]!)
     const run = models.map(() => [] as THREE.Color[]), still = models.map(() => [] as { m: THREE.Matrix4; c: THREE.Color }[])
     for (let i = 0; i < n; i++) { const t = pick(MOVE); this.kinds.push({ t, i: run[t]!.length }); run[t]!.push(tint(t)) }
-    for (const p of [...parkingSpots(420), ...PARKED]) {
+    for (const p of [...parkingSpots(420), ...PARKED] as typeof PARKED) {
       const t = pick(PARK), s = CARS[t]!
-      still[t]!.push({ m: M4(p.x, height(p.x, p.z), p.z, 1, 1, 1, p.a), c: tint(t) })
+      still[t]!.push({ m: M4(p.x, p.y ?? height(p.x, p.z), p.z, 1, 1, 1, p.a), c: tint(t) })
       addCollider(p.x, p.z, s.W + 0.15, s.L + 0.1, p.a)
     }
     models.forEach((o, t) => {

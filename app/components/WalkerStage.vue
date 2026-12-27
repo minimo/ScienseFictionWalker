@@ -8,7 +8,7 @@ const error = ref('')
 const started = ref(false)
 const help = ref(true)
 const views = ref<{ name: string; sub: string }[]>([])
-const st = reactive({ fleet: [] as { name: string; status: string; ready: boolean; near: boolean; aboard: boolean }[], muted: false, cine: false, presetKey: '', note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0, pr: 0, prTop: 0, speed: 1 })
+const st = reactive({ fleet: [] as { name: string; status: string; ready: boolean; near: boolean; aboard: boolean }[], muted: false, cine: false, blur: true, presetKey: '', note: '', trip: '', depart: '', flying: false, inTram: false, near: false, act: '', place: '', preset: '', fps: 0, pr: 0, prTop: 0, speed: 1 })
 let engine: Engine | undefined
 let dead = false
 
@@ -203,6 +203,7 @@ function enter(i?: number) {
         <h2>表示</h2>
         <div class="grid">
           <button :class="{ on: st.cine }" :aria-pressed="st.cine" @click="engine && (engine.cine = !engine.cine)">シネマ枠 <kbd>C</kbd></button>
+          <button :class="{ on: st.blur }" :aria-pressed="st.blur" @click="engine && (engine.post.on.blur = !engine.post.on.blur)">動きのぶれ</button>
           <button :class="{ on: st.muted }" :aria-pressed="st.muted" @click="engine?.audio.toggle()">消音 <kbd>M</kbd></button>
           <button :class="{ on: help }" :aria-pressed="help" @click="help = !help">案内表示 <kbd>H</kbd></button>
           <button :class="{ on: panel }" :aria-pressed="panel" @click="toggleExport">船を書き出す <kbd>G</kbd></button>

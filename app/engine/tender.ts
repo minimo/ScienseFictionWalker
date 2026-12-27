@@ -566,6 +566,7 @@ export class Tenders {
   updateLod(cam: THREE.Vector3, pxRad: number, ride: Tender | null) {
     for (const r of this.routes) for (const b of r.boats) b.setNear(b === ride || (26 * pxRad) / Math.max(1, b.group.position.distanceTo(cam)) > 110)
   }
+  boats() { return this.routes.flatMap(r => r.boats) }
   /** 全艇の客室 */
   cabins() { return this.routes.flatMap(r => r.boats.map(b => b.cabin)) }
   /** 艇の航路 */

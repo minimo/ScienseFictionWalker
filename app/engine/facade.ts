@@ -84,7 +84,7 @@ function shopSigns() {
 /** pane: 板 1 枚をまるごと窓 1 組（s[2]>0.5 なら店先のガラス）として描く。施設の窓に使う */
 export function townMaterial(pane = false) {
   return patch(new THREE.MeshStandardMaterial({ color: 0xffffff }), {
-    key: pane ? 'pane' : 'town', lamps: true, direct: 'fS',
+    key: pane ? 'pane' : 'town', lamps: true, direct: 'fS', plain: 'fP',
     uniforms: pane ? {} : { uLayout: { value: layoutTex }, uShop: { value: shopSigns() } },
     vertPars: 'attribute vec4 aSeed; attribute vec4 aFace; varying vec3 vL; varying vec3 vNL; varying vec3 vVL; varying vec4 vS; flat varying vec4 vF; varying vec3 vDim; varying vec3 vTX;',
     vert: /* glsl */ `{

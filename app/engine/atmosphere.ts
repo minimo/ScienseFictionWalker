@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { RG } from './roads'
+import { SCREEN, SCREEN_GLSL, SSR_GLSL } from './screen'
+import { SURFACE_VERT, SURFACE_VERT_PARS, Surface, surfaceFragPars } from './surface'
 import { LAMP, SHORE_GLSL } from './world'
 
 // ---- 時間帯・天候プリセット ----
@@ -78,6 +80,13 @@ export const U = {
   uGeo: { value: new THREE.Matrix3() },
   /** 逆転深度バッファ使用時 1 */
   uRevZ: { value: 0 },
+  /** 法線と粗さのタイル（surface.ts） */
+  uDet: { value: null as THREE.Texture | null },
+  /** 環境光用の HDR 環境を描いている間 1（太陽の円盤は直達光で入れるので描かない） */
+  uEnvPass: { value: 0 },
+  /** 地面や海が下から照り返す光（環境の下半分の色） */
+  uGround: { value: c() },
+  ...SCREEN,
 }
 
 export const NOISE_GLSL = /* glsl */ `
@@ -206,6 +215,29 @@ export interface PatchOpt {
    *  範囲の外の木だけが日なたになって白っぽく浮くのを防ぐ */
   shadowEdge?: boolean
   lamps?: boolean; refl?: boolean; additive?: boolean
+  /** 表面の細部を重ねない所を 1 にする GLSL 式（壁の材質の中のガラスなど） */
+  plain?: string
+  /** 表面の細部（法線と粗さのタイル）の種類。省くと材質から決め、false なら重ねない */
+  surface?: Surface | false
+}
+
+/** 表面の細部を重ねない材質: 透けるもの、葉の板、草、人（人は服と肌の法線マップを自前で持つ） */
+const PLAIN = /^(grass|people|human|tkadanl|tkbloom|canopy|leaf2)/
+/** 木と樹皮 */
+const WOOD = /^(bark|tkhouse|hpdeck|room)/
+function surfaceOf(m: THREE.Material, o: PatchOpt): Surface | false {
+  const s = m as THREE.MeshStandardMaterial
+  if (!s.isMeshStandardMaterial) return false
+  if (o.surface !== undefined) return o.surface
+  if (m.transparent || o.shadowEdge || PLAIN.test(o.key) || (m.alphaTest > 0 && o.key !== 'car2') || o.key === 'hpwater') return false
+  if (WOOD.test(o.key)) return Surface.Organic
+  // 色が一様な材質は塗装・樹脂・金属とみなして滑らかに、模様を描いている粗い面（壁・舗装・地面・石）は砂目にする
+  return s.metalness > 0.15 || s.roughness <= 0.5 || !o.color ? Surface.Metal : Surface.Mineral
+}
+/** 画面内反射を使うか。平面反射を持つ面と植物・人は使わない（粗い面では計算の前に抜ける） */
+const glossy = (m: THREE.Material, o: PatchOpt) => {
+  const s = m as THREE.MeshStandardMaterial
+  return !!s.isMeshStandardMaterial && !o.refl && !o.shadowEdge && !PLAIN.test(o.key) && (!!o.rough || s.roughness < 0.46)
 }
 
 /** 影の範囲の外での植物の平均の当たり具合（x）と、縁から寄せ始める幅（y、影の地図の 0〜1 座標） */
@@ -215,11 +247,13 @@ if (import.meta.dev) G.__shadowEdge = SHADOW_EDGE
 
 /** 標準マテリアルに大気・街灯・任意の GLSL を注入する */
 export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
+  const std = (mat as unknown as THREE.MeshStandardMaterial).isMeshStandardMaterial === true
   mat.onBeforeCompile = (s) => {
+    const surf = surfaceOf(mat, o), shiny = glossy(mat, o)
     Object.assign(s.uniforms, U, o.uniforms || {}, o.shadowEdge ? { uShadowEdge: SHADOW_EDGE } : {})
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uTime; ${o.vertPars || ''}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${o.vertPre || ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; uniform float uTime; ${surf !== false ? SURFACE_VERT_PARS : ''}${o.vertPars || ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${surf !== false ? SURFACE_VERT : ''}${o.vertPre || ''}`)
       .replace('#include <project_vertex>', `#include <project_vertex>
         { vec4 w4=vec4(transformed,1.);
         #ifdef USE_INSTANCING
@@ -228,19 +262,23 @@ export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
         vWP=(modelMatrix*w4).xyz; }
         ${o.vert || ''}`)
     let f = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; ${NOISE_GLSL}${ATMOS_GLSL}${o.lamps ? LAMP_GLSL : ''}${o.refl ? REFL_GLSL : ''}${o.fragPars || ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vWP; ${NOISE_GLSL}${ATMOS_GLSL}${std ? SCREEN_GLSL : ''}${shiny ? SSR_GLSL : ''}${o.lamps ? LAMP_GLSL : ''}${o.refl ? REFL_GLSL : ''}${o.fragPars || ''}`)
+      .replace('#include <normal_pars_fragment>', `#include <normal_pars_fragment>\n${surf !== false ? surfaceFragPars(surf) : ''}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${o.color || ''}`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${o.rough || ''}`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${o.normal || ''}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${o.normal || ''}\n${surf === false ? '' : o.plain
+        ? `{ vec3 n0=normal,c0=diffuseColor.rgb; float r0=roughnessFactor,k0=${o.plain}; surfaceDetail(normal,roughnessFactor,diffuseColor.rgb,faceDirection); normal=normalize(mix(normal,n0,k0)); roughnessFactor=mix(roughnessFactor,r0,k0); diffuseColor.rgb=mix(diffuseColor.rgb,c0,k0); }`
+        : 'surfaceDetail(normal,roughnessFactor,diffuseColor.rgb,faceDirection);'}\n${std ? 'vec2 gOcc=screenOcc(-vViewPosition);' : ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        ${o.lamps ? 'totalEmissiveRadiance+=diffuseColor.rgb*lampLight(vWP,inverseTransformDirection(normal,viewMatrix));' : ''}
+        ${o.lamps ? `totalEmissiveRadiance+=diffuseColor.rgb*lampLight(vWP,inverseTransformDirection(normal,viewMatrix))${std ? '*mix(1.,gOcc.x,.75)' : ''};` : ''}
         ${o.emis || ''}`)
       .replace('#include <fog_fragment>', o.additive
         ? '{ vec3 ins; gl_FragColor.rgb*=fogExt(vWP,ins); }'
         : '{ vec3 ins; vec3 ex=fogExt(vWP,ins); gl_FragColor.rgb=gl_FragColor.rgb*ex+ins*(1.-ex); }')
-    if (o.direct || o.shadowEdge) {
-      let c = THREE.ShaderChunk.lights_fragment_begin
-      if (o.direct) c = c.replace('getDirectionalLightInfo( directionalLight, directLight );', `getDirectionalLightInfo( directionalLight, directLight ); directLight.color*=${o.direct};`)
+    if (std) {
+      // 直達光: 材質ごとの陰（船の自己影など）と、画面から求めた接触影を掛ける
+      const info = 'getDirectionalLightInfo( directionalLight, directLight );'
+      let c = THREE.ShaderChunk.lights_fragment_begin.replace(info, `${info} directLight.color*=gOcc.y;${o.direct ? ` directLight.color*=${o.direct};` : ''}`)
       if (o.shadowEdge) {
         const line = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;'
         if (!c.includes(line)) console.warn('shadowEdge: three の影の式が見つからない')
@@ -250,10 +288,20 @@ export function patch<T extends THREE.Material>(mat: T, o: PatchOpt): T {
         f = f.replace('#include <common>', '#include <common>\nuniform vec2 uShadowEdge;')
       }
       f = f.replace('#include <lights_fragment_begin>', c)
+      // 鏡面の環境光: 画面内で当たればその色、当たらなければ環境（HDR）の反射
+      if (shiny) {
+        const ibl = 'radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );'
+        const maps = THREE.ShaderChunk.lights_fragment_maps
+        if (!maps.includes(ibl)) console.warn('ssr: three の環境反射の式が見つからない')
+        f = f.replace('#include <lights_fragment_maps>', maps.replace(ibl, `${ibl} { vec4 sr=ssr(-vViewPosition,reflect(-geometryViewDir,geometryNormal),material.roughness); radiance=mix(radiance,sr.rgb,sr.a); }`))
+      }
+      f = f.replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        reflectedLight.indirectDiffuse*=aoBounce(gOcc.x,material.diffuseColor);
+        reflectedLight.indirectSpecular*=computeSpecularOcclusion(saturate(dot(geometryNormal,geometryViewDir)),gOcc.x,material.roughness);`)
     }
     s.fragmentShader = f
   }
-  mat.customProgramCacheKey = () => o.key
+  mat.customProgramCacheKey = () => `${o.key}|${surfaceOf(mat, o)}${glossy(mat, o) ? 's' : ''}`
   return mat
 }
 
@@ -309,7 +357,7 @@ export function makeSky() {
     uniforms: U as Record<string, THREE.IUniform>,
     vertexShader: 'varying vec3 vD; uniform float uRevZ; void main(){ vD=position; vec4 p=projectionMatrix*mat4(mat3(viewMatrix))*vec4(position,1.); gl_Position=vec4(p.xy,uRevZ>.5?0.:p.w,p.w); }',
     fragmentShader: /* glsl */ `
-      varying vec3 vD; uniform float uCloud; uniform vec3 uCloudLit,uCloudDark;
+      varying vec3 vD; uniform float uCloud,uEnvPass; uniform vec3 uCloudLit,uCloudDark,uGround;
       ${NOISE_GLSL}${ATMOS_GLSL}
       void main(){
         vec3 d=normalize(vD); vec3 col=skyBase(d);
@@ -325,11 +373,11 @@ export function makeSky() {
           col=mix(col,cc,cov*.8*smoothstep(.0,.22,d.y));
           float cir=smoothstep(.5,.9,fbm2(p*vec2(.28,2.6)*1.6+9.))*.22*uCloud;
           col=mix(col,uCloudLit,cir*smoothstep(.04,.3,d.y));
-          col+=uSunCol*smoothstep(.99985,.99994,m)*14.*(1.-cov)*step(uCloud,.6);
+          col+=uSunCol*smoothstep(.99985,.99994,m)*14.*(1.-cov)*step(uCloud,.6)*(1.-uEnvPass);
           // 薄明の星
           vec2 sp=floor(d.xz/(d.y+.4)*420.); float st=step(.9988,h21(sp));
           col+=st*h21(sp+7.)*.28*smoothstep(.8,1.,uNight)*smoothstep(.25,.7,d.y)*(1.-cov);
-        } else col=mix(col,col*.28,smoothstep(0.,-.25,d.y));
+        } else col=mix(col,mix(col*.28,uGround,uEnvPass),smoothstep(0.,-.25,d.y));
         // 高度とともに空は黒くなり、地球の縁が見えてくる
         float hc=cameraPosition.y;
         if(hc>7000.){

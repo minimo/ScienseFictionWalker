@@ -419,8 +419,10 @@ export function makeWater() {
         deep=mix(deep,uSea*amb*1.2+amb*vec3(.02,.17,.17)+uSunCol*vec3(.004,.018,.018),pq*.8);
         vec3 col=mix(deep,ref,fr);
         // 太陽のきらめき
-        vec3 H=normalize(V+uSunDir); float sp=pow(max(dot(N,H),0.),420.)*22.+pow(max(dot(N,H),0.),60.)*.5;
-        col+=uSunCol*sp*.35;
+        // 微小面の鏡面反射（GGX）。遠くほど 1 画素に入る波が増えるので粗くする
+        vec3 H=normalize(V+uSunDir); float ro=mix(.05,.16,smoothstep(20.,1800.,L)),a2=ro*ro,nh=max(dot(N,H),0.),nl=max(dot(N,uSunDir),0.),nvs=max(nv,.03),dn=nh*nh*(a2-1.)+1.;
+        float sp=a2/(3.14159*dn*dn)*(.02+.98*pow(1.-max(dot(V,H),0.),5.))*.5/(nl*sqrt(nvs*nvs*(1.-a2)+a2)+nvs*sqrt(nl*nl*(1.-a2)+a2)+1e-4)*nl;
+        col+=uSunCol*min(sp*3.,14.);
         // 泡
         float fn=texture2D(uNoise,p*.09+vec2(0.,uTime*.01)).b, fn2=texture2D(uNoise,p*.021).b;
         float foam=crest*near_*smoothstep(.42,.72,fn+fn2*.45)*smoothstep(.3,.6,texture2D(uNoise,p*vec2(.004,.001)).a+.12);

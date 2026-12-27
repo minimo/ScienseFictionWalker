@@ -571,6 +571,8 @@ class Traffic {
     }
     root.add(this.glow.build(true))
   }
+  /** 発着する機体（脚を出した形・畳んだ形） */
+  bodies() { return [this.gearOn, this.gearOff] }
   private zero = new THREE.Matrix4().makeScale(0, 0, 0)
   update(time: number) {
     const gp = this.glow.points.geometry.attributes.position as THREE.BufferAttribute

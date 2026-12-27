@@ -1,9 +1,4 @@
 import * as THREE from 'three'
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
-import { FXAAShader } from 'three/addons/shaders/FXAAShader.js'
 import { GlowField, PRESETS, U, makeNoiseTexture, makeSky, setPreset } from './atmosphere'
 import { Ambience } from './audio'
 import { makeBuildings } from './buildings'
@@ -26,14 +21,16 @@ import { Fleet } from './ships/fleet'
 import { HULL_LAYER, HULL_LAYERS, type Ship } from './ships/kit'
 import type { Flight } from './ships/flight'
 import { cullers } from './lod'
+import { HdrEnvironment } from './environment'
+import { Movers } from './motion'
+import { Post } from './post'
+import { makeSurfaceMaps } from './surface'
 import { PlanarReflection, makeCoastTexture, makeGrass, makeKabiraTexture, makePortTexture, makeTaketomiTexture, makeTerrain, makeWater, releaseSurface, updateGrass } from './terrain'
 import { HALL, PIER, PLACES, STATIONS, STREET_Y, TOWN, TRAM, clamp, coast, fieldGap, height, inTown, quaySouth, resolve, shore, PLATFORM, inStationHouse, standable, stationFloor, walkHeight, lineBand } from './world'
 import { Stations } from './station'
 
 /** 影の中心を求める作業用 */
 const SUN_X = new THREE.Vector3(), SUN_Y = new THREE.Vector3(), SUN_Z = new THREE.Vector3(), UP_Y = new THREE.Vector3(0, 1, 0)
-/** 光のにじみ（ブルーム）を計算する解像度の幅の上限 */
-const BLOOM_W = 1280
 /** 格納庫の位置を求める作業用 */
 const HANGAR_AT = new THREE.Vector3()
 
@@ -67,43 +64,6 @@ export const VIEWS: View[] = [
 /** 竹富島の中心（地形を細かくし、木を植える） */
 const TAKETOMI = { x: 7100, z: -950 }
 
-/** NaN・無限大の画素を黒に置き換える。1 画素でも残ると光のにじみが画面中に広げて真っ暗になる */
-const SanitizeShader = {
-  uniforms: { tDiffuse: { value: null } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-  fragmentShader: 'varying vec2 vUv; uniform sampler2D tDiffuse; void main(){ vec4 c=texture2D(tDiffuse,vUv); gl_FragColor=vec4(any(not(lessThan(abs(c.rgb),vec3(6e4))))?vec3(0.):c.rgb,1.); }',
-}
-
-const FinalShader = {
-  uniforms: { tDiffuse: { value: null }, uExp: { value: 1 }, uT: { value: 0 }, uAsp: { value: 1.7 }, uCine: { value: 0 }, uFade: { value: 0 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-  fragmentShader: /* glsl */ `
-    varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uExp,uT,uAsp,uCine,uFade;
-    vec3 RRT(vec3 v){ vec3 a=v*(v+.0245786)-.000090537; vec3 b=v*(.983729*v+.4329510)+.238081; return a/b; }
-    vec3 aces(vec3 c){
-      const mat3 I=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777);
-      const mat3 O=mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602);
-      return clamp(O*RRT(I*c),0.,1.); }
-    float h(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
-    void main(){
-      vec2 d=vUv-.5; float r2=dot(d*vec2(1.,1./uAsp*1.2),d*vec2(1.,1./uAsp*1.2));
-      vec2 ca=d*r2*.005;
-      vec3 c=vec3(texture2D(tDiffuse,vUv-ca).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv+ca).b);
-      c*=uExp*(1.-r2*.75)*1.45;
-      c=aces(c);
-      float l=dot(c,vec3(.2126,.7152,.0722));
-      c=mix(c,c*vec3(.93,1.,1.08),(1.-smoothstep(0.,.45,l))*.7); // 影を青へ
-      c=mix(c,c*vec3(1.04,1.,.95),smoothstep(.45,1.,l)*.7);
-      c=mix(vec3(l),c,1.06);
-      c=c*.985+.008;
-      c=pow(c,vec3(1./2.2));
-      c+=(h(gl_FragCoord.xy+fract(uT)*917.)-.5)*.022;
-      c*=1.-uFade;
-      float bar=uCine*(.5-.5*uAsp/2.39); if(abs(d.y)>.5-max(bar,0.)) c=vec3(0.);
-      gl_FragColor=vec4(c,1.);
-    }`,
-}
-
 const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0)
 /** 船底の光柱（乗船口）。top は船底側の端、bot は発着場の足もと（ワールド座標） */
 interface Gate { ship: Ship; top: THREE.Vector3; bot: THREE.Vector3 }
@@ -130,10 +90,9 @@ export class Engine {
   r: THREE.WebGLRenderer
   scene = new THREE.Scene()
   cam = new THREE.PerspectiveCamera(55, 1, 0.12, 70000)
-  composer!: EffectComposer
-  bloom!: UnrealBloomPass
-  final!: ShaderPass
-  fxaa!: ShaderPass
+  /** 動く物の速度と、ポストプロセス */
+  movers = new Movers()
+  post!: Post
   sun = new THREE.DirectionalLight(0xffffff, 1)
   refl = new PlanarReflection()
   fleet!: Fleet; life!: Life; tram!: Tram; stations!: Stations; tenders!: Tenders; water!: THREE.Mesh
@@ -169,9 +128,8 @@ export class Engine {
   /** 操作パネルのボタンで押されているキー（キーボードの押下とは別に持ち、どちらかが押されていれば押下とみなす） */
   private pad = new Set<string>()
   private held(c: string) { return this.keys.has(c) || this.pad.has(c) }
-  private pmrem!: THREE.PMREMGenerator
-  private envScene = new THREE.Scene()
-  private envRT?: THREE.WebGLRenderTarget
+  /** 画像ベースの照明に使う HDR 環境 */
+  private env!: HdrEnvironment
   /** 早送りの倍率（X キーで 1→2→3→5→10→1 倍）。乗り物・人・船など世界の時間だけ速め、自分の歩く速さと視点の動きは等速のまま */
   private speed = 1
   private raf = 0; private last = 0; private time = 0
@@ -187,7 +145,7 @@ export class Engine {
   private off: (() => void)[] = []
   fps = 0
   cine = false
-  onState: (s: { fleet: { name: string; status: string; ready: boolean; near: boolean; aboard: boolean }[]; muted: boolean; cine: boolean; presetKey: string; flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number; speed: number }) => void = () => {}
+  onState: (s: { fleet: { name: string; status: string; ready: boolean; near: boolean; aboard: boolean }[]; muted: boolean; cine: boolean; blur: boolean; presetKey: string; flying: boolean; inTram: boolean; near: boolean; act: string; note: string; trip: string; depart: string; place: string; preset: string; fps: number; pr: number; prTop: number; speed: number }) => void = () => {}
 
   constructor(private el: HTMLElement) {
     this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', reversedDepthBuffer: true })
@@ -205,13 +163,13 @@ export class Engine {
     const s = this.scene
     progress('大気を生成中', 0.05); await next()
     U.uNoise.value = makeNoiseTexture()
+    U.uDet.value = makeSurfaceMaps(this.r)
     new THREE.TextureLoader().load('/earth/land.png', t => {
       t.colorSpace = THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 4
       U.uLand.value = t
     })
     s.add(makeSky())
-    this.envScene.add(makeSky())
-    this.pmrem = new THREE.PMREMGenerator(this.r)
+    this.env = new HdrEnvironment(this.r)
     const glow = new GlowField()
     progress('石垣島を造成中', 0.12); await next()
     // 建物の足元は、描いている地形の面に合わせる（先に地形を作る）
@@ -252,19 +210,21 @@ export class Engine {
     sh.normalBias = 0.16; sh.radius = 2.5
     s.add(this.sun, this.sun.target)
 
-    // MSAA は使わない（Retina では 1 フレーム 10ms 以上かかる）。輪郭のぎざぎざは最後に FXAA で均す
-    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(4, 4, THREE.FloatType) })
-    this.composer = new EffectComposer(this.r, rt)
-    this.composer.addPass(new RenderPass(s, this.cam))
-    this.composer.addPass(new ShaderPass(SanitizeShader))
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 288), 0.26, 0.7, 1.0)
-    this.composer.addPass(this.bloom)
-    this.final = new ShaderPass(FinalShader)
-    this.composer.addPass(this.final)
-    this.fxaa = new ShaderPass(FXAAShader)
-    this.composer.addPass(this.fxaa)
+    // MSAA は使わない（Retina では 1 フレーム 10ms 以上かかる）。輪郭は時間的アンチエイリアスで均す
+    this.post = new Post(this.r, this.movers)
+    this.post.on.blur = !matchMedia('(prefers-reduced-motion: reduce)').matches
+    this.sun.layers.enableAll() // HDR 環境に船体だけを描くときも日を当てる
+    this.movers.add(this.tram.train)
+    for (const b of this.tenders.boats()) this.movers.add(b.group)
+    for (const b of this.ferries.boats) this.movers.add(b.o)
+    for (const m of airport.traffic.bodies()) this.movers.instances(m)
+    for (const q of this.fleet.ships) this.movers.add(q.group, undefined, () => q.away)
+    for (const q of this.fleet.shuttles) this.movers.add(q.o)
+    this.movers.track(this.life.humans.group, new THREE.Box3(new THREE.Vector3(-0.5, 0.03, -0.5), new THREE.Vector3(0.5, 2, 0.5)))
 
-    this.pr = this.prTop = Math.min(devicePixelRatio, 1.5)
+    // 場面は出力の 8 割の解像度から始める（時間的アンチエイリアスが拡大する）。余裕があれば自動調整が出力と同じ解像度まで上げる
+    this.prTop = Math.min(devicePixelRatio, 1.5)
+    this.pr = this.prTop * 0.8
     this.resize()
     this.bind()
     progress('シェーダーを編成中', 0.92); await next()
@@ -281,12 +241,10 @@ export class Engine {
     setPreset(p)
     this.sun.color.set(p.sunCol)
     this.sun.intensity = p.sunI
-    this.final.uniforms.uExp!.value = p.exposure
-    this.envRT?.dispose()
-    this.envRT = this.pmrem.fromScene(this.envScene, 0.015, 0.1, 100)
-    this.scene.environment = this.envRT.texture
+    this.post.look.uExp.value = p.exposure
     this.scene.environmentIntensity = p.env
     this.fleet.bake(this.r, U.uSunDir.value)
+    this.envNow = true
     this.setSpace()
   }
 
@@ -306,6 +264,7 @@ export class Engine {
     this.vel.set(0, 0, 0)
     if (v.tram) { this.local.set(2.57, 0, 0.95); this.tram.place(-900) } else if (v.alt) { this.pos.set(v.x, v.alt, v.z); const t = VIEWS[3]!; this.takeoff.set(t.x, walkHeight(t.x, t.z), t.z); this.takeoffShip = null } else this.pos.set(v.x, walkHeight(v.x, v.z), v.z)
     this.setTime(v.preset)
+    this.post.cut()
   }
   /** 展望室の入口で、決まった向き（なければ船首の方）を向く */
   private faceLounge(s: Ship) {
@@ -873,18 +832,15 @@ export class Engine {
 
   resize() {
     const w = this.el.clientWidth || innerWidth, h = this.el.clientHeight || innerHeight
-    this.r.setPixelRatio(this.pr)
-    this.r.setSize(w, h)
-    this.composer.setPixelRatio(this.pr)
-    this.composer.setSize(w, h)
-    // 光のにじみは画面の解像度に比例させない（幅 BLOOM_W 画素相当まで）。ぼかすので解像度を落としても見た目はほぼ変わらない
-    const bk = Math.min(1, BLOOM_W / (w * this.pr))
-    this.bloom.setSize(Math.round(w * this.pr * bk), Math.round(h * this.pr * bk))
+    // 出力は起動時の解像度のまま。負荷に応じて変えるのは場面を描く解像度だけで、時間的アンチエイリアスが出力まで拡大する
+    if (this.r.getPixelRatio() !== this.prTop) this.r.setPixelRatio(this.prTop)
+    const old = this.r.getSize(new THREE.Vector2())
+    if (old.x !== w || old.y !== h) this.r.setSize(w, h)
+    this.post.setOutput(Math.round(w * this.prTop), Math.round(h * this.prTop))
+    this.post.setInput(Math.round(w * this.pr), Math.round(h * this.pr))
     this.cam.aspect = w / h
     this.cam.updateProjectionMatrix()
     U.uPxH.value = h * this.pr
-    this.final.uniforms.uAsp!.value = w / h
-    this.fxaa.uniforms.resolution!.value.set(1 / (w * this.pr), 1 / (h * this.pr))
     this.refl.resize(w * this.pr * 0.5, h * this.pr * 0.5)
   }
 
@@ -1076,6 +1032,10 @@ export class Engine {
     updateGrass(this.grass, c, this.cam.fov)
     // 反射と近景影は交互に更新して負荷を分ける。反射は自前の行列で参照するので 1 フレーム古くてもずれない
     const turn = Math.abs(this.yaw - this.reflYaw) + Math.abs(this.pitch - this.reflPitch), first = this.tick === 0
+    // 行列の更新は 1 コマに 1 度だけ（反射・環境・場面の描画のたびに全体をたどり直さない）
+    this.scene.matrixWorldAutoUpdate = false
+    this.scene.updateMatrixWorld()
+    this.light()
     if (c.y < 25000 && (first || this.tick % 2 === 0 || turn > 0.035)) {
       this.refl.render(this.r, this.scene, this.cam, c.y > 5.2 ? 4.02 : 0)
       this.reflYaw = this.yaw; this.reflPitch = this.pitch
@@ -1083,12 +1043,30 @@ export class Engine {
     // 影の更新は反射の後に予約する。先に予約すると、建物などを隠した反射の描画で影が作られ、見回すと影が出たり消えたりする
     this.r.shadowMap.needsUpdate = first || this.tick % 2 === 1
     this.tick++
-    this.final.uniforms.uT!.value = this.time
-    this.final.uniforms.uCine!.value = this.cine ? 1 : 0
+    const L = this.post.look
+    L.uT.value = this.time
+    L.uCine.value = this.cine ? 1 : 0
     this.fade = this.fadeTo > this.fade ? Math.min(this.fadeTo, this.fade + real / 0.45) : Math.max(this.fadeTo, this.fade - real / 0.7)
-    this.final.uniforms.uFade!.value = this.fade
-    this.composer.render(real)
+    L.uFade.value = this.fade
+    // 視点を乗せて動いている物（その中の遮蔽や反射は、物と一緒に動いた分で前のコマに対応づける）
+    const carrier = this.inTram ? this.tram.train : this.boat ? this.boat.group : this.ferry !== null ? this.ferries.boats[this.ferry]!.o : this.ship?.away ? this.ship.group : null
+    this.post.render(this.scene, this.cam, real, d, carrier, c.y > 12000 ? 0 : Math.min(1, U.uFog.value * 2500 + U.uMist.value * 120))
   }
+
+  private envNow = true
+  /**
+   * HDR 環境を今の位置に合わせる。下半分は、足もとの地面か海が空と日差しを照り返す色（地の反射率 × 照度 / π）。
+   * 船や乗り物の中にいる間は、巨船を写さず空だけにする（部屋の明るさは空の環境光で合わせてある）
+   */
+  private light() {
+    const c = this.cam.position, p = PRESETS[this.preset]!, k = coast(c.x, c.z), land = THREE.MathUtils.smoothstep(k, -40, 10), sand = Math.exp(-((k + 20) ** 2) / 900)
+    const sky = this.skyC.copy(U.uMid.value).lerp(U.uZenith.value, 0.45), day = (p.sunI * Math.max(0, U.uSunDir.value.y)) / Math.PI
+    const alb = [0.04 + land * 0.13 + sand * 0.22, 0.06 + land * 0.125 + sand * 0.2, 0.075 + land * 0.09 + sand * 0.16]
+    U.uGround.value.setRGB(alb[0]! * (sky.r + U.uSunCol.value.r * day), alb[1]! * (sky.g + U.uSunCol.value.g * day), alb[2]! * (sky.b + U.uSunCol.value.b * day))
+    const ships = !this.ship && !this.boat && !this.lift && c.y < 6000
+    if (this.envNow) { this.envNow = false; this.env.now(this.scene, c, ships) } else this.env.update(this.scene, c, ships, this.fleet.flights.some(f => f.phase !== 'dock'))
+  }
+  private skyC = new THREE.Color()
 
   /** 航行中の船の自己影は、傾きか脚が変わったときだけ焼き直す */
   private rebake() {
@@ -1143,7 +1121,7 @@ export class Engine {
     return `${on.ship.name}　${on.label()}${eta}`
   }
   private emit() {
-    this.onState({ fleet: this.fleetState(), muted: this.audio.muted, cine: this.cine, presetKey: this.preset, trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop, speed: this.speed })
+    this.onState({ fleet: this.fleetState(), muted: this.audio.muted, cine: this.cine, blur: this.post.on.blur, presetKey: this.preset, trip: this.trip(), depart: this.nextTrip()?.ship.name ?? '', note: this.note, flying: this.flying, inTram: this.inTram, near: this.nearTram(), act: this.act(), place: this.place(), preset: PRESETS[this.preset]!.name, fps: this.fps, pr: this.pr, prTop: this.prTop, speed: this.speed })
   }
   start() {
     this.last = performance.now()
@@ -1151,7 +1129,6 @@ export class Engine {
       this.raf = requestAnimationFrame(loop)
       const raw = (t - this.last) / 1000, dt = Math.min(0.05, Math.max(0.001, raw))
       this.last = t
-      // サイズ変更はキャンバスを消去するため、必ず描画の直前に行う（直後だと黒い画面が 1 フレーム出る）
       if (this.nextPr) { this.pr = this.nextPr; this.nextPr = 0; this.resize() }
       this.frame(dt)
       if (raw > 0.5 || raw < 0) return // タブ復帰などの長い停止や時刻の逆行は計測に含めない
@@ -1206,6 +1183,7 @@ export class Engine {
     cancelAnimationFrame(this.raf)
     this.off.forEach(f => f())
     this.audio.dispose()
+    this.post.dispose(); this.env.dispose()
     this.r.dispose()
     this.r.domElement.remove()
   }

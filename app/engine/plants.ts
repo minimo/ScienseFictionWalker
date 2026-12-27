@@ -57,7 +57,7 @@ export const LOD_BIAS = (import.meta.dev && G.__lodBias) || { value: new THREE.V
 if (import.meta.dev) G.__lodBias = LOD_BIAS
 export const FADE_V = 'varying float vFd; uniform vec2 uLodBias;'
 export const FADE_PRE = 'vFd=length((modelMatrix*vec4(instanceMatrix[3].xyz,1.)).xyz-cameraPosition)*atan(1./projectionMatrix[1][1])*2.08349*uLodBias.x+uLodBias.y;' // ×(画角[度] / 55)
-export const fadeFrag = (f?: Fade) => !f ? '' : `{ float ig=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));${f.out ? `if(ig>1.-smoothstep(${f.out[0].toFixed(1)},${f.out[1].toFixed(1)},vFd)) discard;` : ''}${f.in ? `if(ig<=1.-smoothstep(${f.in[0].toFixed(1)},${f.in[1].toFixed(1)},vFd)) discard;` : ''} }`
+export const fadeFrag = (f?: Fade) => !f ? '' : `{ float ig=fract(52.9829189*fract(dot(gl_FragCoord.xy+uDith*5.588238,vec2(.06711056,.00583715))));${f.out ? `if(ig>1.-smoothstep(${f.out[0].toFixed(1)},${f.out[1].toFixed(1)},vFd)) discard;` : ''}${f.in ? `if(ig<=1.-smoothstep(${f.in[0].toFixed(1)},${f.in[1].toFixed(1)},vFd)) discard;` : ''} }`
 
 export const leafMaterial = (key = 'foliage', tint = '', roughness = 0.62, fade?: Fade) => patch(new THREE.MeshStandardMaterial({ map: leafTexture(), roughness, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.38, alphaToCoverage: true }), {
   key: key + fadeKey(fade), lamps: true, shadowEdge: true, uniforms: fade ? { uLodBias: LOD_BIAS } : undefined,

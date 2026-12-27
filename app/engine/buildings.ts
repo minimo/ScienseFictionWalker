@@ -7,6 +7,7 @@ import { nearestRoad } from './roads'
 import { townMaterial, wallSeed } from './facade'
 import { surfaceY } from './terrain'
 import type { House } from './town'
+import { makeSupermarket, storeAt } from './supermarket'
 import { pierConcrete, tkHouseMaterial, tkRoof } from './taketomi'
 import { M4, hipRoofs, instanced, makeSigns, simpleMat, tileMaterial, type Sign } from './city'
 import { SDF, VILLAGES, addCollider, bytes, inHoshinoya, inLineBand, inTkPortSite, inTkVillage, rng, taketomiW } from './world'
@@ -73,7 +74,7 @@ export function makeBuildings(glow: GlowField) {
   /** 星のや竹富島の敷地と竹富港の待合所・ゆがふ館、空港へ延びる高架と海岸通りの帯の建物は捨てる（乱数は同じだけ使って、ほかの建物の見た目を変えない） */
   const trash: Chunk = { box: [], wall: [], roof: [], hip: [], tkHip: [], foot: [], green: [], tk: [] }
   const at = (x: number, z: number) => {
-    if (inHoshinoya(x, z) || inTkPortSite(x, z) || inLineBand(x, z, 10)) return trash
+    if (inHoshinoya(x, z) || inTkPortSite(x, z) || inLineBand(x, z, 10) || storeAt(x, z)) return trash
     const k = `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`
     let c = chunks.get(k)
     if (!c) chunks.set(k, (c = { box: [], wall: [], roof: [], hip: [], tkHip: [], foot: [], green: [], tk: [] }))
@@ -115,6 +116,8 @@ export function makeBuildings(glow: GlowField) {
     const mall = !kind && h >= 3.5 && Math.hypot(x + 95, z - 245) < 85 && !!nearestRoad(x, z, Math.max(w, d) / 2 + 5, 6)
     const { lo, hi } = ground(([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]): P2 => [x + (a * w * c + b * d * s) / 2, z + (-a * w * s + b * d * c) / 2]))
     if (keep) addCollider(x, z, w, d, ry)
+    const store = storeAt(x, z)
+    if (store) { yard(x, z); g.add(makeSupermarket(store, ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]): P2 => [x + (a * w * c + b * d * s) / 2, z + (-a * w * s + b * d * c) / 2]), lo, hi, h, glow)) }
     if (!kind && keep) yard(x, z)
     const m = M4(x, lo, z, w, hi - lo + h, d, ry)
     if (kind) { o.green.push(m); continue }
@@ -130,9 +133,9 @@ export function makeBuildings(glow: GlowField) {
       const n = side ? ry + (lx > 0 ? Math.PI / 2 : -Math.PI / 2) : ry + (lz > 0 ? 0 : Math.PI), dep = (side ? w : d) / 2, wid = side ? d : w
       b.side = n
       const on = (u: number, v: number, y: number, sx: number, sy: number, sz: number, a = 0) => M4(x + Math.cos(n) * u + Math.sin(n) * (dep + v), hi + y, z - Math.sin(n) * u + Math.cos(n) * (dep + v), sx, sy, sz, n + a)
-      if (wid > 4 && r() < 0.6) awn.push(on(0, 0.55, 3.0, wid * 0.8, 0.12, 1.1))
-      if (wid > 8 && h > 6 && r() < 0.45) signs.push({ m: on((r() - 0.5) * (wid - 7.5), 0.15, 4.6, 6.4, 1.6, 1), k: Math.floor(r() * 8) })
-      if (h > 8 && r() < 0.5) signs.push({ m: on((r() < 0.5 ? -1 : 1) * (wid / 2 - 0.4), 0.8, 6, 1.1, 4, 1, Math.PI / 2), k: 8 + Math.floor(r() * 8) })
+      if (wid > 4 && r() < 0.6 && keep) awn.push(on(0, 0.55, 3.0, wid * 0.8, 0.12, 1.1))
+      if (wid > 8 && h > 6 && r() < 0.45 && keep) signs.push({ m: on((r() - 0.5) * (wid - 7.5), 0.15, 4.6, 6.4, 1.6, 1), k: Math.floor(r() * 8) })
+      if (h > 8 && r() < 0.5 && keep) signs.push({ m: on((r() < 0.5 ? -1 : 1) * (wid / 2 - 0.4), 0.8, 6, 1.1, 4, 1, Math.PI / 2), k: 8 + Math.floor(r() * 8) })
     }
     if ((h0 < 7.2 && Math.min(w, d) > 4.5 && Math.max(w, d) < 22 && r() < tiled(x, z)) || (vil && Math.min(w, d) > 2.8 && Math.max(w, d) < 22)) { b.hip = true; (vil ? o.tkHip : o.hip).push(vil ? tkRoof(x, z, w, d, ry, hi + h).m : M4(x, hi + h, z, w + 1.2, Math.min(w, d) * 0.27, d + 1.2, ry)) } // 竹富は軒が深く（表はアマハジ）、屋根も高い
     if (r() < 0.13 && keep) glow.add(x, hi + h, z, 0xffb060, 4, 0.8)
@@ -143,7 +146,12 @@ export function makeBuildings(glow: GlowField) {
     const p = Array.from({ length: n }, (_, k): P2 => [x + Q[i + 4 + k * 2]! / 10, z + Q[i + 5 + k * 2]! / 10])
     i += 4 + n * 2
     if (onTerminal(p.reduce((a, q) => a + q[0], 0) / n, p.reduce((a, q) => a + q[1], 0) / n)) continue
-    if (o === trash) { seed(h0, h0 > 3.5 && !!shopRoad(x, z, 22)); continue }
+    if (o === trash) {
+      seed(h0, h0 > 3.5 && !!shopRoad(x, z, 22))
+      const store = storeAt(x, z)
+      if (store) { yard(x, z); const { lo, hi } = ground(p); g.add(makeSupermarket(store, p, lo, hi, h, glow)) }
+      continue
+    }
     yard(x, z)
     const { lo, hi } = ground(p)
     const sd = seed(h0, h0 > 3.5 && !!shopRoad(x, z, 22)), fl = hi + plinth(h, sd[2] > 0)
